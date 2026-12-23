@@ -46,7 +46,7 @@ fn transform(a: Affine) -> ts::Transform {
     let [a, b, c, d, e, f] = a.as_coeffs();
     ts::Transform::from_row(a as f32, b as f32, c as f32, d as f32, e as f32, f as f32)
 }
-fn path(p: &Path) -> Option<ts::Path> {
+pub(crate) fn path(p: &Path) -> Option<ts::Path> {
     let mut out = ts::PathBuilder::new();
     for v in p.verbs() {
         match *v {

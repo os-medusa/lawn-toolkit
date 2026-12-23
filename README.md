@@ -23,7 +23,7 @@ Reference revision: [b7f50cfaec9c6a78c5591e34afbeadcead5c2765](https://github.co
 | ui/window_tab_bar | Native document tabs, rename, close, reorder, and overflow; actual transfer between windows remains application-owned |
 | ui/editable_text, text_field, search_field, text_area | Native single- and multiline editing, IME and wrapping; original context menu, native internal selection autoscroll; compositor hints remain limited |
 | ui/scroll_bar, scroll_view | Native ScrollHandle and original overlay geometry, scroller kinetics, elasticity and page settling; documented touchscreen differences |
-| ui/header_button, header_button_group, navigation_buttons, round_image_button, sidebar_divider, window_controls, window_header | Native controls, original SVGs, and GPUI window requests |
+| ui/header_button, header_button_group, navigation_buttons, round_image_button, sidebar_divider, window_controls, window_header | Native controls, original SVGs, GPUI window requests and tested CPU window-control bitmap export |
 | ui/menu, combo_box, row_combo_box, drop_down_popup | Native menus, selections, dropdowns and editable completion; native arrow path; compositor glass remains limited |
 | ui/image, image_info, image_view, animated_image, zoomable_image_view, icon | Native images, animation, zoom and theme lookup; see [images.md](docs/images.md) and [optional native codecs](docs/native-image-codecs.md) for limitations |
 | ui/list_view, cell_layout | Native virtualized lists and cell layouts |
@@ -38,11 +38,11 @@ Reference revision: [b7f50cfaec9c6a78c5591e34afbeadcead5c2765](https://github.co
 
 GPUI's window and rendering APIs will replace the old Skia/Wayland rendering
 internals wherever equivalent capabilities already exist. No new blur engine
-or custom compositor effect is included. Optional Wayland extensions use shipped protocol descriptions, without changing stock GPUI native surface roles.
+or custom compositor effect is included. See [remaining native gaps](docs/remaining-native-gaps.md) for the exact platform and renderer boundaries. Optional Wayland extensions use shipped protocol descriptions, without changing stock GPUI native surface roles.
 
 ## Native demo
 
-Run the [Lawn Toolkit gallery](docs/gallery.md) on Linux or capture both themes using GPUI’s native WGPU headless renderer. No desktop compositor blur is claimed by the captures.
+Run the [Lawn Toolkit gallery](docs/gallery.md) on Linux or capture both themes using GPUI’s native WGPU headless renderer. For a real compositor-blurred LayerShell panel, see [native Wayland blur](docs/native-wayland-blur.md). No desktop compositor blur is claimed by the captures.
 
 ## Tests
 

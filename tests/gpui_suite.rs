@@ -45,6 +45,8 @@ mod gpui_embedded_test;
 mod gpui_icon_loader_test;
 #[path = "gpui_label_layout_test.rs"]
 mod gpui_label_layout_test;
+#[path = "gpui_selection_scroll_test.rs"]
+mod gpui_selection_scroll_test;
 #[path = "gpui_wayland_native_test.rs"]
 mod gpui_wayland_native_test;
 #[path = "outer_shadow_native_test.rs"]

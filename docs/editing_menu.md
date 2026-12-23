@@ -43,3 +43,5 @@ serves both single-line fields and multiline areas.
 and activation behavior, raw GPUI touch phases, and internal multiline
 selection across the viewport. Run it under the consolidated GPUI test
 feature.
+
+Native nearest Lawn ScrollView selection autoscroll is described and tested in [selection ancestor scrolling](selection-ancestor-scroll.md).

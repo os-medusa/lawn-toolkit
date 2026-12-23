@@ -33,14 +33,29 @@ logical pixels.
   Options the basic backend cannot represent return
   `FileChooserError::Unsupported`; they are not silently ignored.
 * On Linux, enable `file-portal` to use `open_portal(exported_parent)`.
-  It uses ashpd (also used by the GPUI Linux backend) to pass title, accept
-  label, glob and MIME filters, initial filter, custom choices, starting
-  folder/name/file and modality to the XDG desktop portal. Paths and choice
-  selections are returned. An explicit XDG/Wayland/X11 `WindowIdentifier`
-  identifies the parent; use `None` for a deliberately unparented chooser.
-  ashpd does not deserialize the *selected* filter and does not expose the
-  outstanding request before the answer. Only user/portal cancellation can
-  be observed; do not claim that dropping a task dismisses the native UI.
+  It sends the original XDG FileChooser methods using the existing zbus
+  transport, retaining ashpd's native `WindowIdentifier` export type.
+  Title, accept label, glob and MIME filters, initial filter, custom choices,
+  starting folder/name/file and modality use the original portal wire types.
+  The selected local paths, actual returned `current_filter` name (or empty
+  if absent), and choice selections are returned. Use `None` for a
+  deliberately unparented dialog.
+* `begin_portal(parent).await` exposes a `PortalRequest` immediately after
+  the portal's method reply, while its dialog remains outstanding.
+  `begin_portal_on(connection, parent)` accepts the application's native
+  session zbus connection. The request listens for its Response before the
+  method call: a fast response on the token path (including an alternate
+  path in the current client's namespace) is not missed. The original
+  legacy outside-namespace path fallback subscribes after that path is
+  known and cannot guarantee an earlier signal on such a path.
+  Await `request.response()` or explicitly send `request.close().await`.
+  A host can race the borrowed response future against a close action and
+  then call Close; programmatic Close consumes the handle, not a fake
+  rejection callback. Dropping a task/handle does **not** send Close.
+  The request is available after the D-Bus opening-method reply, not during
+  initial bus/portal activation. An exported parent is held through the
+  request. No native desktop portal session was required by the in-process
+  peer tests.
 
 GPUI's regular `WindowKind::Dialog` implements OS parenting to the active
 window. Call show from the active parent. Actual window-manager policies are

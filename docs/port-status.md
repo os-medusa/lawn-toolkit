@@ -84,7 +84,7 @@ Modules already covered by GPUI/Rust do not need a second implementation. Preser
 | `ui/event` | Ported/tested native GPUI pointer/key/scroll data and device semantics |
 | `ui/fast_blur` | Partial: original blur weights/padding math; no native GPUI pixel/backdrop filter implementation |
 | `ui/fast_blur_effect` | Partial: original effect parameters/model, no new shader |
-| `ui/file_chooser` | Partial: native GPUI prompts, optional real Linux portal compile; chosen filter and early cancellation gaps |
+| `ui/file_chooser` | Partial: native GPUI prompts and real portal Request/Close, selected filter and choices tested using D-Bus peer; actual desktop portal not verified |
 | `ui/file_drop_area` | Ported/tested native GPUI external file drop routing and filters |
 | `ui/font_fallback` | Ported/tested native font-family/charset fallback and cache; GPUI shapes actual glyphs |
 | `ui/font_file` | Ported/tested native Linux Fontconfig installed font metadata, styles and original font metrics fixtures |
@@ -145,7 +145,7 @@ Modules already covered by GPUI/Rust do not need a second implementation. Preser
 | `ui/switch` | Ported native switch |
 | `ui/test_driver` | Partial: native entity test helper API; unsupported external compositor introspection documented |
 | `ui/test_input` | Partial: GPUI TestApp native input helpers; raw evdev/compositor injection unavailable |
-| `ui/text_area` | Partial: native multiline view, IME, editing, original context menu and internal viewport selection autoscroll; native hints and ancestor scrolling gaps documented |
+| `ui/text_area` | Partial: native multiline, original editing menu, internal and nearest native ancestor ScrollView selection auto-scroll tested; exact Wayland hint differences documented |
 | `ui/text_configuration` | Ported native configuration/locale rules |
 | `ui/text_context` | Partial: native text, Fontconfig, face metrics and original vertical table/hint rules; original raster not identical |
 | `ui/text_field` | Partial: native single-line UI, original editing menu and actions, hold-selection, IME privacy and hints; exact Wayland configuration remaining |
@@ -163,7 +163,7 @@ Modules already covered by GPUI/Rust do not need a second implementation. Preser
 | `ui/view_underlay` | Partial: native scoped geometry/clipping; compositor effects not replicated |
 | `ui/window` | Partial: native GPUI toplevel, options, restore, popup/grab and callbacks; compositor-specific roles/backdrop open |
 | `ui/window_backdrop_private` | Partial: exact standard/custom blur parameters sent through optional protocol adapter, not a custom pixel renderer |
-| `ui/window_controls` | Partial: native GPUI window requests, compositor behavior not verified; exact optical rim and bitmap export not ported |
+| `ui/window_controls` | Partial: native GPUI window requests plus original CPU bitmap export, edge equations and formats tested; live optical rim and compositor effects remain limited |
 | `ui/window_header` | Partial: native layout/interaction; compositor-specific behavior unverified |
 | `ui/window_tab_bar` | Partial: native strip, reorder, close, rename, overflow and drag feedback tested; cross-window document transfer needs application/compositor adapter |
 | `ui/zoomable_image_view` | Ported native zoom/pan/detail behavior; Skia-specific rendering not reproduced |

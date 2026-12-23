@@ -28,3 +28,5 @@ using the native GPUI Linux text system. They are 1140×960 (760×640 logical
 at 1.5×). Both light and dark images were inspected. The environment could
 not bind a live Wayland socket, so this verifies actual raster output,
 not the live compositor's transparency or effects.
+
+For native Wayland layer-shell panel blur, see [native Wayland blur](native-wayland-blur.md).

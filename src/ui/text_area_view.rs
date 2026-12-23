@@ -6,6 +6,7 @@ use super::*;
 use crate::ui::{
     geometry::Margins,
     label::TextAlignment,
+    scroller_native::{EnclosingScrollView, enclosing_scroll_view},
     text_area::{TextAreaStyle, WrapMode},
     text_lines::{hard_lines, wrap_line},
 };
@@ -24,6 +25,7 @@ struct Layout {
     viewport: Bounds<Pixels>,
     height: Pixels,
     placeholder: bool,
+    enclosing_scroll: Option<EnclosingScrollView>,
 }
 impl Layout {
     fn row_at(&self, at: usize) -> usize {
@@ -72,44 +74,73 @@ impl NativeArea {
         Layout::hit_x(&l.rows[i], p.x)
     }
     fn visible_selection_bounds(&self, l: &Layout) -> Bounds<Pixels> {
+        // TextArea::visibleRect: the enclosing ScrollView's bounds, not
+        // this area's own (potentially much larger) bounds.
+        if let Some(bounds) = l
+            .enclosing_scroll
+            .as_ref()
+            .and_then(EnclosingScrollView::bounds)
+        {
+            return bounds;
+        }
         let p = self.style.padding;
         Bounds::new(
             l.viewport.origin - point(px(p.left as f32), px(p.top as f32)),
             l.viewport.size + size(px((p.left + p.right) as f32), px((p.top + p.bottom) as f32)),
         )
     }
+    fn selection_overhang(&self, l: &Layout, p: Point<Pixels>) -> Point<Pixels> {
+        let visible = self.visible_selection_bounds(l);
+        let outside = |value: Pixels, start: Pixels, end: Pixels| {
+            if value < start {
+                value - start
+            } else if value > end {
+                value - end
+            } else {
+                px(0.)
+            }
+        };
+        point(
+            outside(p.x, visible.left(), visible.right()),
+            outside(p.y, visible.top(), visible.bottom()),
+        )
+    }
     pub(super) fn selection_outside(&self, p: Point<Pixels>) -> bool {
         self.cache
             .borrow()
             .as_ref()
-            .is_some_and(|l| !self.visible_selection_bounds(l).contains(&p))
+            .is_some_and(|l| self.selection_overhang(l, p) != point(px(0.), px(0.)))
     }
-    /// Original 30ms selection auto-scroll: half the distance beyond the
-    /// edge each tick, with scroll position clamped to the actual content.
-    /// A native ancestor scroll handle is not accessible from this view;
-    /// this is the internally constrained TextArea viewport case.
-    pub(super) fn scroll_selection(&self, p: Point<Pixels>) -> bool {
+    /// Original 30ms selection auto-scroll: half the distance beyond each
+    /// edge, at the nearest ScrollView when present, otherwise the area's
+    /// internally constrained vertical viewport.
+    pub(super) fn scroll_selection(&self, p: Point<Pixels>, w: &mut Window) -> bool {
         let mut cache = self.cache.borrow_mut();
         let Some(l) = cache.as_mut() else {
             return false;
         };
-        let visible = self.visible_selection_bounds(l);
-        let dy = if p.y < visible.top() {
-            p.y - visible.top()
-        } else if p.y > visible.bottom() {
-            p.y - visible.bottom()
-        } else {
-            px(0.)
-        };
-        let y = (self.scroll.get() + dy / 2.)
+        let delta = self.selection_overhang(l, p) / 2.;
+        if let Some(displacement) = l
+            .enclosing_scroll
+            .as_ref()
+            .and_then(|ancestor| ancestor.move_selection(delta, w))
+        {
+            // Upstream moves the content beneath a still window-space
+            // pointer, then extends the selection. Update the cached native
+            // geometry before the next event, not only on the next draw.
+            l.viewport.origin += displacement;
+            for row in &mut l.rows {
+                row.origin += displacement;
+            }
+            return displacement != point(px(0.), px(0.));
+        }
+        let y = (self.scroll.get() + delta.y)
             .clamp(px(0.), (l.height - l.viewport.size.height).max(px(0.)));
         let delta = y - self.scroll.get();
         if delta == px(0.) {
             return false;
         }
         self.scroll.set(y);
-        // The current hit-test geometry must follow the newly scrolled
-        // content before extending the selection.
         for row in &mut l.rows {
             row.origin.y -= delta;
         }
@@ -573,6 +604,7 @@ impl TextFieldView {
                         viewport,
                         height,
                         placeholder: doc.placeholder,
+                        enclosing_scroll: enclosing_scroll_view(w),
                     };
                     *cache.borrow_mut() = Some(layout.clone());
                     layout

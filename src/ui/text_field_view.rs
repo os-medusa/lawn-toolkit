@@ -348,7 +348,7 @@ impl TextFieldView {
                             this.stop_selection_scroll();
                             return true;
                         }
-                        area.scroll_selection(p);
+                        area.scroll_selection(p, w);
                         this.extend_selection(p, w, cx);
                         // Upstream scroll followed by extending the current
                         // selection does not pull the scrolling viewport back.

@@ -12,7 +12,7 @@ native-image-codecs = ["dep:libloading"]
 default = ["gpui-fast"]
 gpui-fast = ["dep:gpui", "dep:icu_casemap", "dep:unicode-bidi"]
 gpui-test-support = ["gpui-fast", "gpui/test-support"]
-file-portal = ["dep:ashpd"]
+file-portal = ["dep:ashpd", "dep:zbus", "dep:futures-lite"]
 gallery = ["gpui-fast", "dep:gpui_platform"]
 gallery-capture = ["gallery", "gpui-test-support", "gpui_platform/test-support"]
 native-locale = ["dep:lawn-locale-icu"]
@@ -106,3 +106,7 @@ required-features = ["gallery-capture"]
 name = "gpui_linux_fallback"
 path = "tests/gpui_linux_fallback.rs"
 required-features = ["gallery-capture"]
+
+[[example]]
+name = "native_blur_panel"
+required-features = ["gallery"]

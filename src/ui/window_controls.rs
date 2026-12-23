@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
 // SPDX-License-Identifier: BSD-3-Clause
-//! GPUI plate elements for the window controls. The original per-pixel Skia
-//! bevel/additive rim and the offscreen bitmap exporter are not emulated.
+//! Native GPUI controls, and an offscreen bitmap export for external frames.
+//! The CPU exporter preserves the original plate/rim math without replacing
+//! the live GPUI window renderer or sampling its backdrop.
 use super::{
     color_id::ColorId,
     color_provider::ColorProvider,
@@ -198,3 +199,7 @@ pub(crate) mod native {
 }
 #[cfg(feature = "gpui-fast")]
 pub use native::control;
+
+#[path = "window_controls_bitmap.rs"]
+mod bitmap_render;
+pub use bitmap_render::render;

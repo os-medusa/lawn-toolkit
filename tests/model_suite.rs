@@ -112,6 +112,8 @@ mod thumbnail_cache_test;
 mod toggle_controls_test;
 #[path = "wayland_protocol_test.rs"]
 mod wayland_protocol_test;
+#[path = "window_controls_bitmap_test.rs"]
+mod window_controls_bitmap_test;
 #[path = "window_tab_bar_test.rs"]
 mod window_tab_bar_test;
 #[path = "zoomable_image_view_test.rs"]

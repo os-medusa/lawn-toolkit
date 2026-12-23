@@ -198,6 +198,105 @@ impl Motion {
         consumed
     }
 }
+/// The nearest Lawn ScrollView whose *actual GPUI content subtree* is
+/// being prepainted. This borrows the native viewport/Scroller state; it is
+/// not a retained parent tree or a second scroll implementation.
+///
+/// Cutefish TextArea::enclosingScrollView walks View parents. GPUI's
+/// arbitrary Elements have no public parent walk, so expose the same
+/// relationship privately while prepainting this specific native subtree.
+#[derive(Clone)]
+pub(crate) struct EnclosingScrollView {
+    motion: std::rc::Weak<RefCell<Motion>>,
+    handle: ScrollHandle,
+    directions: (bool, bool),
+    window: WindowId,
+}
+thread_local! {
+    static SCROLL_ANCESTORS: RefCell<Vec<EnclosingScrollView>> = const { RefCell::new(Vec::new()) };
+}
+struct AncestorScope;
+impl Drop for AncestorScope {
+    fn drop(&mut self) {
+        SCROLL_ANCESTORS.with(|stack| {
+            stack.borrow_mut().pop();
+        });
+    }
+}
+pub(crate) fn enclosing_scroll_view(window: &Window) -> Option<EnclosingScrollView> {
+    let id = window.window_handle().window_id();
+    SCROLL_ANCESTORS.with(|stack| {
+        stack
+            .borrow()
+            .iter()
+            .rev()
+            .find(|a| a.window == id)
+            .cloned()
+    })
+}
+fn content_offset(pos: PointF, scale: f64) -> Point<Pixels> {
+    point(
+        px((-(pos.x * scale).round() / scale) as f32),
+        px((-(pos.y * scale).round() / scale) as f32),
+    )
+}
+impl EnclosingScrollView {
+    fn live_motion(&self) -> Option<Shared> {
+        let motion = self.motion.upgrade()?;
+        {
+            let m = motion.borrow();
+            if m.window != Some(self.window) || m.present.upgrade().is_none() {
+                return None;
+            }
+        }
+        Some(motion)
+    }
+
+    pub(crate) fn bounds(&self) -> Option<Bounds<Pixels>> {
+        self.live_motion()?;
+        Some(self.handle.bounds())
+    }
+
+    /// As ScrollView::setScrollPosition: clamp the requested scroll, cancel
+    /// the gesture/coast and move native layout. Returns the *actual*
+    /// whole-device-pixel translation of the subtree, so the selecting area
+    /// can immediately map the stationary pointer into the moved content.
+    /// Some(zero) means an enclosing viewport exists but is at its limit;
+    /// it must not fall through to the area's own scroll position.
+    pub(crate) fn move_selection(
+        &self,
+        delta: Point<Pixels>,
+        w: &mut Window,
+    ) -> Option<Point<Pixels>> {
+        if w.window_handle().window_id() != self.window {
+            return None;
+        }
+        let motion = self.live_motion()?;
+        let mut m = motion.borrow_mut();
+        let old = m.position(&self.handle);
+        let max = self.handle.max_offset();
+        let next = PointF {
+            x: if self.directions.0 {
+                (old.x + f64::from(delta.x)).clamp(0., f64::from(max.x))
+            } else {
+                0.
+            },
+            y: if self.directions.1 {
+                (old.y + f64::from(delta.y)).clamp(0., f64::from(max.y))
+            } else {
+                0.
+            },
+        };
+        let scale = f64::from(w.scale_factor());
+        let moved = content_offset(next, scale) - content_offset(old, scale);
+        m.jump(&self.handle, next);
+        if next != old {
+            w.refresh();
+        }
+        Some(moved)
+    }
+}
+
 pub(crate) struct ElasticContent {
     pub child: AnyElement,
     pub motion: Shared,
@@ -282,15 +381,21 @@ impl Element for ElasticContent {
         }
         let pos = m.model.position();
         let scale = f64::from(w.scale_factor());
-        let offset = point(
-            px((-(pos.x * scale).round() / scale) as f32),
-            px((-(pos.y * scale).round() / scale) as f32),
-        ) - applied;
+        let offset = content_offset(pos, scale) - applied;
         if m.model.frame_requested() {
             w.request_animation_frame()
         }
         m.wheel_timer(now, w, cx);
         drop(m);
+        SCROLL_ANCESTORS.with(|stack| {
+            stack.borrow_mut().push(EnclosingScrollView {
+                motion: Rc::downgrade(&self.motion),
+                handle: self.handle.clone(),
+                directions: self.directions,
+                window: win,
+            });
+        });
+        let _scope = AncestorScope;
         w.with_absolute_element_offset(origin + offset, |w| {
             self.child.prepaint(w, cx);
         });
