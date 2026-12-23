@@ -1,0 +1,14 @@
+[package]
+name = "lawn-toolkit"
+version = "0.1.0"
+edition = "2024"
+license = "BSD-3-Clause"
+description = "Lawn desktop UI toolkit, a Rust port of Cutefish Toolkit"
+repository = "https://github.com/os-medusa/lawn-toolkit"
+
+[features]
+default = ["gpui-fast"]
+gpui-fast = ["dep:gpui"]
+
+[dependencies]
+gpui = { package = "gpui-fast", version = "=0.1.24", default-features = false, optional = true }
