@@ -68,3 +68,33 @@ fn selection_tracks_document_identity() {
     bar.remove_tab(2);
     assert_eq!(bar.current_index(), 1);
 }
+
+#[test]
+fn pressed_document_survives_removal_and_slow_drag_scrolls_from_the_edge() {
+    use lawn_toolkit::ui::window_tab_bar::{TabPointerButton as B, WindowTabEvent as E};
+    let mut bar = hosted(660., 3);
+    let at = |x, y| PointF { x, y };
+    bar.pointer_press(at(550., 15.), B::Left);
+    assert!(bar.pointer_move(at(543., 15.), at(543., 15.)).is_empty());
+    assert_eq!(
+        bar.pointer_move(at(530., 15.), at(530., 15.)),
+        vec![E::CurrentChanged(2)]
+    );
+    bar.remove_tab(0);
+    assert!(matches!(
+        bar.pointer_release(at(520., 15.), at(520., 15.), B::Left),
+        Some(E::MoveRequested(1, _))
+    ));
+    assert_eq!(bar.current_index(), 1);
+    let mut crowded = hosted(300., 5);
+    crowded.pointer_press(at(50., 15.), B::Left);
+    crowded.pointer_move(at(295., 15.), at(295., 15.));
+    crowded.tick(10.);
+    crowded.tick(310.);
+    assert_eq!(crowded.tab_rect(0).x, 160.); // dragged tab held on the right
+    assert!(!crowded.scroll(0., 200.)); // wheel is ignored while dragging
+    assert!(matches!(
+        crowded.pointer_release(at(295., 15.), at(295., 15.), B::Left),
+        Some(E::MoveRequested(0, 2))
+    ));
+}

@@ -29,10 +29,5 @@ position, critically damped glide, stretch and shadow parameters. Corner
 rasterization, text metrics, ellipsis shaping and shadow pixels are GPUI's,
 not Skia's. No custom shaders or renderer have been added.
 
-**WindowTabBar is separate.** `ui::window_tab_bar::WindowTabBar` currently
-contains only the resting-state model: insert/remove/reorder/title/modified
-state, selection, size limits, track insets, hit testing, scroll clamping
-and ensuring the selected tab is in view. It does not implement `Render`.
-Tab drag/reordering gestures, detach/attach, animated landing, close/rename
-controls and titlebar hit testing are not implemented. `move_tab` reorders
-the model when called; it is not a claim of drag gesture support.
+**WindowTabBar is separate.** For document tabs with close buttons,
+reordering, rename and the incoming-tab API, see [WindowTabBar](window-tab-bar.md).

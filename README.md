@@ -6,7 +6,7 @@ The UI toolkit for Lawn, the desktop shell of Medusa OS. A Rust port of
 
 ## Port status
 
-Foundation and first set of controls are ported. This is not yet a complete replacement for Cutefish Toolkit.
+Foundation, core Linux utilities and the first advanced controls are ported. This is not yet a complete replacement for Cutefish Toolkit.
 The port follows upstream file boundaries, names (in Rust style) and behavior.
 Reference revision: [b7f50cfaec9c6a78c5591e34afbeadcead5c2765](https://github.com/cutefishos/cutefish-toolkit/tree/b7f50cfaec9c6a78c5591e34afbeadcead5c2765).
 
@@ -20,10 +20,15 @@ Reference revision: [b7f50cfaec9c6a78c5591e34afbeadcead5c2765](https://github.co
 | ui/toggle_control, check_box, switch | Checkbox, radio button/group and switch; native events, original check icon |
 | ui/slider, progress_bar | Native views, original range/snap and progress animation logic |
 | ui/segmented_control | Native segmented and Tabs variants |
-| ui/window_tab_bar | State, metrics and layout core only; no rendered document tabs, drag/rename or inter-window transfer |
-| ui/editable_text, text_field, search_field | Single-line text editing models and native GPUI input handling; TextArea not ported |
+| ui/window_tab_bar | Native document tabs, rename, close, reorder, and overflow; actual transfer between windows remains application-owned |
+| ui/editable_text, text_field, search_field, text_area | Native single- and multiline editing, IME and wrapping; context menu, compositor hints and outside autoscroll remain open |
 | ui/scroll_bar, scroll_view | Native ScrollHandle with original overlay scrollbar geometry/behavior; no custom elasticity/kinetics |
-| Other views and controls (menus, dialogs, etc.), shell surfaces and compositor protocols | Not ported yet |
+| ui/header_button, header_button_group, navigation_buttons, round_image_button, sidebar_divider, window_controls, window_header | Native controls, original SVGs, and GPUI window requests |
+| ui/menu, combo_box, row_combo_box, drop_down_popup | Native menus, selections, dropdowns and editable completion; shaped compositor glass and arrow still open |
+| ui/image, image_info, image_view, animated_image, zoomable_image_view, icon | Native images, animation, zoom and theme lookup; see [images.md](docs/images.md) for codec and rendering limitations |
+| ui/list_view, cell_layout | Native virtualized lists and cell layouts |
+| base | 19 utilities ported; see base-port.md |
+| Other views and controls, shell surfaces and compositor protocols | Open in [full source inventory](docs/port-status.md) |
 | Font reload, settings and cross-thread icon theme access | Not ported yet |
 
 GPUI's window and rendering APIs will replace the old Skia/Wayland rendering
@@ -45,7 +50,7 @@ The default feature enables GPUI Fast's native color conversion and application
 theme state and controls; no-default-features runs model/geometry tests without GPUI.
 The optional gpui-test-support feature enables actual GPUI test-window input and rendering tests. They use GPUI's test platform; native Wayland compositor appearance is not covered.
 
-See [segmented controls](docs/segmented-controls.md), [scrolling](docs/scrolling.md) and [text fields](docs/text-fields.md) for module usage and known gaps. The source module notes identify further differences from Cutefish. The port uses ICU segmentation for grapheme and word boundaries.
+See [all upstream module coverage](docs/port-status.md), [base utilities](docs/base-port.md), [segmented controls](docs/segmented-controls.md), [scrolling](docs/scrolling.md) and [text fields](docs/text-fields.md) for module usage and known gaps. The source module notes identify further differences from Cutefish. The port uses ICU segmentation for grapheme and word boundaries.
 
 ## License and attribution
 

@@ -12,6 +12,9 @@ use super::{
 };
 use gpui::{prelude::*, *};
 use std::{cell::RefCell, ops::Range, rc::Rc, time::Duration};
+#[path = "text_area_view.rs"]
+mod area_impl;
+use area_impl::NativeArea;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TextFieldEvent {
@@ -31,6 +34,7 @@ struct FieldLayout {
 pub struct TextFieldView {
     pub field: TextField,
     pub search_style: Option<SearchFieldStyle>,
+    area: Option<NativeArea>,
     focus: FocusHandle,
     layout: Rc<RefCell<Option<FieldLayout>>>,
     drag: Option<(usize, Range<usize>)>,
@@ -62,6 +66,7 @@ impl TextFieldView {
         });
         Self {
             field,
+            area: None,
             search_style: None,
             focus,
             layout: Rc::default(),
@@ -76,6 +81,14 @@ impl TextFieldView {
         let mut v = Self::new(search.field, window, cx);
         v.search_style = Some(search.style);
         v
+    }
+    pub fn area(area: super::text_area::TextArea, w: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut view = Self::new(area.field, w, cx);
+        view.area = Some(NativeArea::new(area.style));
+        view
+    }
+    pub fn area_style_mut(&mut self) -> Option<&mut super::text_area::TextAreaStyle> {
+        self.area.as_mut().map(|a| &mut a.style)
     }
     fn start_blink(&mut self, cx: &mut Context<Self>) {
         // Dropping the previous task cancels the old timer on move or blur.
@@ -113,6 +126,9 @@ impl TextFieldView {
         }
     }
     fn changed(&mut self, text: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(area) = &self.area {
+            area.reveal.set(true);
+        }
         if self.focus.is_focused(window) {
             self.start_blink(cx);
         }
@@ -125,6 +141,9 @@ impl TextFieldView {
     }
     fn edited(&mut self, revision: u64, window: &mut Window, cx: &mut Context<Self>) {
         let changed = self.field.revision() != revision;
+        if changed && let Some(area) = &mut self.area {
+            area.goal = None;
+        }
         if changed {
             cx.emit(TextFieldEvent::Changed);
             cx.emit(TextFieldEvent::Edited);
@@ -132,6 +151,9 @@ impl TextFieldView {
         self.changed(changed, window, cx);
     }
     fn hit(&self, p: Point<Pixels>) -> usize {
+        if let Some(area) = &self.area {
+            return self.field.field_offset(area.hit(p));
+        }
         let l = self.layout.borrow();
         let offset = l
             .as_ref()
@@ -149,6 +171,9 @@ impl TextFieldView {
         }
         let at = self.hit(e.position);
         self.field.cancel_composition();
+        if let Some(a) = &mut self.area {
+            a.goal = None;
+        }
         let mut count = e.click_count.clamp(1, 3);
         if !self.field.select_by_mouse {
             self.field.set_cursor(at, false);
@@ -156,9 +181,14 @@ impl TextFieldView {
             if self.field.echo_mode() == EchoMode::Password && count == 2 {
                 count = 3;
             }
-            let word = self.field.word_at(at);
+            let word = if count == 3 && self.area.is_some() {
+                super::text_area::paragraph_at(self.field.text(), at)
+            } else {
+                self.field.word_at(at)
+            };
             match count {
-                3 => self.field.select_all(),
+                3 if self.area.is_none() => self.field.select_all(),
+                3 => self.field.select(word.start, word.end),
                 2 => self.field.select(word.start, word.end),
                 _ => self.field.set_cursor(at, e.modifiers.shift),
             }
@@ -171,12 +201,16 @@ impl TextFieldView {
         let Some((count, anchor)) = self.drag.clone() else {
             return;
         };
-        if count == 3 {
+        if count == 3 && self.area.is_none() {
             return;
         }
         let at = self.hit(e.position);
-        if count == 2 {
-            let word = self.field.word_at(at);
+        if count >= 2 {
+            let word = if count == 3 {
+                super::text_area::paragraph_at(self.field.text(), at)
+            } else {
+                self.field.word_at(at)
+            };
             if at < anchor.start {
                 self.field.select(anchor.end, word.start)
             } else {
@@ -264,6 +298,18 @@ impl TextFieldView {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.area.is_some() {
+            match k {
+                "up" | "down" | "pageup" | "pagedown" | "home" | "end" => {
+                    self.area_navigation(k, m);
+                    return true;
+                }
+                "enter" | "return" | "keypadenter" => return self.field.insert("\n", true),
+                _ => {
+                    self.area.as_mut().unwrap().goal = None;
+                }
+            }
+        }
         match k {
             "left" | "right" | "home" | "end" => self.field.move_cursor(
                 match k {
@@ -296,6 +342,9 @@ fn ink(r: &Option<ColorRecipe>, default: Color, p: &ColorProvider) -> Hsla {
 
 impl Render for TextFieldView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.area.is_some() {
+            return self.area_element(window, cx);
+        }
         let theme = Theme::current(cx);
         let provider = ColorProvider::current(cx);
         let f = &self.field;
@@ -735,6 +784,9 @@ impl EntityInputHandler for TextFieldView {
         }
         let s = self.field.display_text();
         let bytes = utf8_range(&s, r);
+        if let Some(area) = &self.area {
+            return area.bounds_for_range(bytes);
+        }
         let cache = self.layout.borrow();
         let l = cache.as_ref()?;
         let x1 = l.line.x_for_index(bytes.start);
@@ -752,6 +804,9 @@ impl EntityInputHandler for TextFieldView {
     ) -> Option<usize> {
         if !self.field.accepts_ime() {
             return None;
+        }
+        if let Some(area) = &self.area {
+            return Some(utf16_at(&self.field.display_text(), area.hit(p)));
         }
         let cache = self.layout.borrow();
         let l = cache.as_ref()?;

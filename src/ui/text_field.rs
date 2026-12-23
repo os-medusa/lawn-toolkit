@@ -27,6 +27,7 @@ pub type Validator = Rc<dyn Fn(&str) -> bool>;
 
 pub struct TextField {
     edit: EditableText,
+    pub(crate) multiline: bool,
     echo: EchoMode,
     password_character: String,
     marked: Option<Marked>,
@@ -63,6 +64,7 @@ impl TextField {
         edit.set_text(text.into());
         Self {
             edit,
+            multiline: false,
             echo: EchoMode::Normal,
             password_character: "•".into(),
             marked: None,
@@ -164,11 +166,23 @@ impl TextField {
         self.delete(true, false);
         Some(s)
     }
+    fn normalize(&self, s: &str) -> String {
+        if self.multiline {
+            s.to_owned()
+        } else {
+            single_line(s)
+        }
+    }
     pub fn paste(&mut self, s: &str) -> bool {
         if !self.clipboard_enabled || s.is_empty() {
             return false;
         }
-        self.insert(&s.replace('\n', " ").replace('\r', ""), false)
+        let pasted = if self.multiline {
+            s.replace('\r', "")
+        } else {
+            single_line(s)
+        };
+        self.insert(&pasted, false)
     }
     fn edited(&mut self, f: impl FnOnce(&mut EditableText)) {
         let previous = self.validator.as_ref().map(|_| self.edit.clone());
@@ -354,7 +368,7 @@ impl TextField {
             return;
         }
         let replaced = self.replacement(range);
-        let s = single_line(s);
+        let s = self.normalize(s);
         let selected = selection_utf16
             .map(|r| utf8_range(&s, r))
             .unwrap_or(s.len()..s.len());
@@ -372,7 +386,7 @@ impl TextField {
         self.cancel_composition();
         let max = self.maximum_length;
         let rev = self.revision();
-        let s = single_line(s);
+        let s = self.normalize(s);
         self.edited(|e| {
             if e.selection() != r {
                 e.select(r.start, r.end);

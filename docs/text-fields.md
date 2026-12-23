@@ -31,10 +31,10 @@ no replacement painter.
 
 ## Scope and differences
 
-Only **single-line** fields are ported here. Cutefish's popup context menu, input
+This page describes the **single-line** fields. See [TextArea](text-area.md) for multiline editing. Cutefish's popup context menu, input
 purpose/hint flags, drag selection beyond the view bounds, and full touch
 selection handles are not implemented. Native text services control composition;
 the GPUI adapter exposes its virtual composing range in UTF-16. Platform/font
 dependent baseline, bidirectional selection geometry and font hinting are GPUI's,
 not Skia's. Long placeholders are clipped, not explicitly elided by a Skia
-paragraph. This is not a full port of TextArea.
+paragraph.

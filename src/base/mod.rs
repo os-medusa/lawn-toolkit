@@ -5,10 +5,15 @@
 pub mod auto_reset;
 pub mod byte_stream;
 pub mod command_line;
+pub mod desktop_entry;
 pub mod elapsed_timer;
+pub mod file;
 pub mod geometry;
 pub mod hash;
+pub mod json;
 pub mod lru_cache;
+pub mod paths;
+pub mod property_list;
 pub mod region;
 pub mod signal;
 pub mod strings;
