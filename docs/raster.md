@@ -11,10 +11,9 @@
   opt-in. SVG is rasterized to the requested box using resvg. Decoded raster
   size is limited to 256 MiB. Shrinks use image-rs filtering rather than Skia
   mipmaps. JPEG/PNG embedded in image formats use image-rs's format support;
-  HEIF, AVIF, JPEG XL, WBMP and non-PNG ICNS members are not supported here.
+  optional [native codecs](native-image-codecs.md) enable HEIF, AVIF and JPEG XL on Linux. WBMP and non-PNG ICNS members are not supported.
 * `GifDecoder` exposes image-rs composited sequential frames, the original
-  GIF delay floor and repeat-count convention, and rewind. Animated PNG and
-  WebP playback use the same frameworks as the higher-level AnimatedImage.
+  GIF delay floor and repeat-count convention, and rewind. Animated WebP playback uses the native higher-level AnimatedImage; APNG remains a still, as in upstream.
 * `SourceProfile` uses moxcms, image-rs's existing colour engine, to convert
   RGB ICC profiles and supported SDR CICP primaries to sRGB. It supports
   straight/premultiplied pixel rows in RGBA or BGRA. The still-image

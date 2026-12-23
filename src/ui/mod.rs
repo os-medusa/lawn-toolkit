@@ -158,3 +158,16 @@ pub mod font_metrics_file;
 pub mod line_break_unicode;
 
 pub mod application_language;
+
+#[cfg(target_os = "linux")]
+pub mod vertical_metrics;
+
+#[cfg(all(target_os = "linux", feature = "gpui-fast"))]
+pub mod font_bitmap;
+
+#[cfg(all(
+    feature = "native-image-codecs",
+    target_os = "linux",
+    target_pointer_width = "64"
+))]
+pub mod native_image_codecs;

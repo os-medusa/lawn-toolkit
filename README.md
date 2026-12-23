@@ -21,11 +21,11 @@ Reference revision: [b7f50cfaec9c6a78c5591e34afbeadcead5c2765](https://github.co
 | ui/slider, progress_bar | Native views, original range/snap, progress and BusyIndicator animation logic |
 | ui/segmented_control | Native segmented and Tabs variants |
 | ui/window_tab_bar | Native document tabs, rename, close, reorder, and overflow; actual transfer between windows remains application-owned |
-| ui/editable_text, text_field, search_field, text_area | Native single- and multiline editing, IME and wrapping; context menu, compositor hints and outside autoscroll remain open |
+| ui/editable_text, text_field, search_field, text_area | Native single- and multiline editing, IME and wrapping; original context menu, native internal selection autoscroll; compositor hints remain limited |
 | ui/scroll_bar, scroll_view | Native ScrollHandle and original overlay geometry, scroller kinetics, elasticity and page settling; documented touchscreen differences |
 | ui/header_button, header_button_group, navigation_buttons, round_image_button, sidebar_divider, window_controls, window_header | Native controls, original SVGs, and GPUI window requests |
 | ui/menu, combo_box, row_combo_box, drop_down_popup | Native menus, selections, dropdowns and editable completion; native arrow path; compositor glass remains limited |
-| ui/image, image_info, image_view, animated_image, zoomable_image_view, icon | Native images, animation, zoom and theme lookup; see [images.md](docs/images.md) for codec and rendering limitations |
+| ui/image, image_info, image_view, animated_image, zoomable_image_view, icon | Native images, animation, zoom and theme lookup; see [images.md](docs/images.md) and [optional native codecs](docs/native-image-codecs.md) for limitations |
 | ui/list_view, cell_layout | Native virtualized lists and cell layouts |
 | base | Core desktop utilities, Linux processes/event loop/inotify, settings, MIME registry, locale and gettext; see [base-port.md](docs/base-port.md) and [system-port.md](docs/system-port.md) |
 | ui/animation, layout, path, rounded/bubble shapes | Native GPUI math/geometry and animation; stock rendering, documented Skia differences |

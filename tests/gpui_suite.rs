@@ -37,10 +37,14 @@ mod window_tab_bar_native;
 mod gpui_application_language_test;
 #[path = "gpui_dated_icon_test.rs"]
 mod gpui_dated_icon_test;
+#[path = "gpui_editing_menu_test.rs"]
+mod gpui_editing_menu_test;
 #[path = "gpui_embedded_test.rs"]
 mod gpui_embedded_test;
 #[path = "gpui_icon_loader_test.rs"]
 mod gpui_icon_loader_test;
+#[path = "gpui_label_layout_test.rs"]
+mod gpui_label_layout_test;
 #[path = "gpui_wayland_native_test.rs"]
 mod gpui_wayland_native_test;
 #[path = "outer_shadow_native_test.rs"]

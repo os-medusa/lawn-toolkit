@@ -72,6 +72,29 @@ impl Menu {
         w.prevent_default();
         true
     }
+    /// Receive an already claimed GPUI long press from an editor when the
+    /// contact actually arrives on a row. The editor retains the gesture
+    /// while crossing its menu margin, just as TouchSequence does upstream.
+    pub(crate) fn claim_held_row(
+        &mut self,
+        e: &LongPressEvent,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.open
+            || self.drop_down
+            || e.phase != TouchPhase::Moved
+            || self.row_at_touch(e.position).is_none()
+        {
+            return false;
+        }
+        self.native.touch_tracking = true;
+        self.native.touch_entered = false;
+        self.native.touch_hover = None;
+        w.capture_long_press(&cx.entity());
+        self.tracked_long_press(e, w, cx);
+        true
+    }
     pub fn popup_at(&mut self, p: Point<Pixels>, w: &mut Window, cx: &mut Context<Self>) {
         self.show(Placement::Point(p), false, w, cx);
         let s = self.implicit_size(w, cx);

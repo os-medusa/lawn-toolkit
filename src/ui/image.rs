@@ -92,6 +92,22 @@ impl Image {
             return (!i.is_null()).then_some(i);
         }
         let file = super::image_info::regular_file(path)?;
+        #[cfg(all(
+            feature = "native-image-codecs",
+            target_os = "linux",
+            target_pointer_width = "64"
+        ))]
+        let file = {
+            use std::io::{Read, Seek};
+            let mut file = file;
+            let mut head = Vec::new();
+            (&mut file).take(64).read_to_end(&mut head).ok()?;
+            file.rewind().ok()?;
+            if let Some(format) = super::native_image_codecs::recognize(&head) {
+                return super::native_image_codecs::decode_reader(format, file);
+            }
+            file
+        };
         let reader = ImageReader::new(std::io::BufReader::new(file))
             .with_guessed_format()
             .ok()?;

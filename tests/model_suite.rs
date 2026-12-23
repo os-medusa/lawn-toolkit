@@ -82,6 +82,8 @@ mod list_view_test;
 mod locale_formats_test;
 #[path = "locale_test.rs"]
 mod locale_test;
+#[path = "native_image_codecs_test.rs"]
+mod native_image_codecs_test;
 #[path = "painter_media_test.rs"]
 mod painter_media_test;
 #[path = "painter_test.rs"]

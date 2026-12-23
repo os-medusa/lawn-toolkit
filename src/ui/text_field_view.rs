@@ -6,12 +6,18 @@ use super::{
     color_mixer::ColorRecipe,
     color_provider::ColorProvider,
     geometry::Color,
+    menu::{Menu, MenuEvent},
     search_field::{SearchField, SearchFieldStyle},
     text_field::{EchoMode, Movement, TextField, utf8_range, utf16_at},
     theme::Theme,
 };
 use gpui::{prelude::*, *};
-use std::{cell::RefCell, ops::Range, rc::Rc, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    ops::Range,
+    rc::Rc,
+    time::Duration,
+};
 #[path = "text_area_view.rs"]
 mod area_impl;
 use area_impl::NativeArea;
@@ -38,6 +44,12 @@ pub struct TextFieldView {
     focus: FocusHandle,
     layout: Rc<RefCell<Option<FieldLayout>>>,
     drag: Option<(usize, Range<usize>)>,
+    long_press: Option<(Point<Pixels>, bool)>,
+    area_scroll_task: Option<Task<()>>,
+    area_scroll_pointer: Option<Point<Pixels>>,
+    context_menu: Option<Entity<Menu>>,
+    context_menu_open: Rc<Cell<bool>>,
+    menu_subscription: Option<Subscription>,
     caret_on: bool,
     blink: Option<Task<()>>,
     _focus: Subscription,
@@ -59,7 +71,13 @@ impl TextFieldView {
         let on_blur = cx.on_blur(&focus, window, |this, _, cx| {
             this.blink = None;
             this.caret_on = true;
+            if this.context_menu_open.get() {
+                cx.notify();
+                return;
+            }
             this.drag = None;
+            this.long_press = None;
+            this.stop_selection_scroll();
             this.field.set_cursor(this.field.cursor_position(), false);
             cx.emit(TextFieldEvent::EditingFinished);
             cx.notify();
@@ -71,6 +89,12 @@ impl TextFieldView {
             focus,
             layout: Rc::default(),
             drag: None,
+            long_press: None,
+            area_scroll_task: None,
+            area_scroll_pointer: None,
+            context_menu: None,
+            context_menu_open: Rc::new(Cell::new(false)),
+            menu_subscription: None,
             caret_on: true,
             blink: None,
             _focus: on_focus,
@@ -210,12 +234,23 @@ impl TextFieldView {
         if self.field.accepts_ime() {
             w.request_virtual_keyboard();
         }
-        let at = self.hit(e.position);
+        self.begin_selection(e.position, e.click_count, e.modifiers.shift, w, cx);
+        cx.stop_propagation();
+    }
+    fn begin_selection(
+        &mut self,
+        position: Point<Pixels>,
+        click_count: usize,
+        shift: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let at = self.hit(position);
         self.field.cancel_composition();
         if let Some(a) = &mut self.area {
             a.goal = None;
         }
-        let mut count = e.click_count.clamp(1, 3);
+        let mut count = click_count.clamp(1, 3);
         if !self.field.select_by_mouse {
             self.field.set_cursor(at, false);
         } else {
@@ -231,44 +266,363 @@ impl TextFieldView {
                 3 if self.area.is_none() => self.field.select_all(),
                 3 => self.field.select(word.start, word.end),
                 2 => self.field.select(word.start, word.end),
-                _ => self.field.set_cursor(at, e.modifiers.shift),
+                _ => self.field.set_cursor(at, shift),
             }
             self.drag = Some((count, word));
         }
         self.changed(false, w, cx);
-        cx.stop_propagation();
     }
     fn drag(&mut self, e: &MouseMoveEvent, w: &mut Window, cx: &mut Context<Self>) {
+        self.extend_selection(e.position, w, cx);
+        self.update_selection_scroll(e.position, w, cx);
+    }
+    fn extend_selection(
+        &mut self,
+        position: Point<Pixels>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some((count, anchor)) = self.drag.clone() else {
             return;
         };
         if count == 3 && self.area.is_none() {
             return;
         }
-        let at = self.hit(e.position);
+        let at = self.hit(position);
         if count >= 2 {
-            let word = if count == 3 {
-                super::text_area::paragraph_at(self.field.text(), at)
+            // A TextArea triple-click starts with the full paragraph but
+            // extends to a character offset (not subsequent paragraphs).
+            // The original word selection's anchored end never shrinks.
+            let range = if count == 3 {
+                at..at
             } else {
                 self.field.word_at(at)
             };
             if at < anchor.start {
-                self.field.select(anchor.end, word.start)
+                self.field.select(anchor.end, range.start);
             } else {
-                self.field.select(anchor.start, word.end)
+                self.field.select(anchor.start, range.end.max(anchor.end));
             }
         } else {
             self.field.set_cursor(at, true);
         }
         self.changed(false, w, cx);
     }
-    fn release(&mut self, _: &MouseUpEvent, _: &mut Window, _cx: &mut Context<Self>) {
-        let selected = self.drag.take().is_some();
+    fn stop_selection_scroll(&mut self) {
+        self.area_scroll_task.take();
+        self.area_scroll_pointer = None;
+    }
+    fn update_selection_scroll(
+        &mut self,
+        point: Point<Pixels>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.drag.is_none()
+            || !self
+                .area
+                .as_ref()
+                .is_some_and(|a| a.selection_outside(point))
+        {
+            self.stop_selection_scroll();
+            return;
+        }
+        self.area_scroll_pointer = Some(point);
+        if self.area_scroll_task.is_some() {
+            return;
+        }
+        self.area_scroll_task = Some(cx.spawn_in(w, async move |weak, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(30))
+                    .await;
+                let done = cx.update(|w, cx| {
+                    weak.update(cx, |this, cx| {
+                        let Some(p) = this.area_scroll_pointer else {
+                            return true;
+                        };
+                        let Some(area) = this.area.as_ref() else {
+                            return true;
+                        };
+                        if this.drag.is_none() || !area.selection_outside(p) {
+                            this.stop_selection_scroll();
+                            return true;
+                        }
+                        area.scroll_selection(p);
+                        this.extend_selection(p, w, cx);
+                        // Upstream scroll followed by extending the current
+                        // selection does not pull the scrolling viewport back.
+                        if let Some(area) = &this.area {
+                            area.reveal.set(false);
+                        }
+                        false
+                    })
+                });
+                if !matches!(done, Ok(Ok(false))) {
+                    break;
+                }
+            }
+        }));
+    }
+    fn publish_primary_selection(&self, _cx: &mut Context<Self>) {
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-        if selected && let Some(s) = self.field.copy() {
+        if let Some(s) = self.field.copy() {
             _cx.write_to_primary(ClipboardItem::new_string(s));
         }
-        let _ = selected;
+    }
+    fn release(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.stop_selection_scroll();
+        let selected = self.drag.take().is_some();
+        if selected {
+            self.publish_primary_selection(cx);
+        }
+    }
+    fn long_press_layer(&self, cx: &Context<Self>) -> impl IntoElement {
+        let touch = cx.listener(|this, input: &(LongPressEvent, Bounds<Pixels>), w, cx| {
+            this.select_by_touch(&input.0, input.1, w, cx)
+        });
+        let motion = cx.listener(|this, e: &MouseMoveEvent, w, cx| {
+            // GPUI div.on_mouse_move is hover-only. Once the field's own
+            // left press began selection, keep delivering pointer moves
+            // outside it until the native mouse-up/out listener releases.
+            if this.long_press.is_none() && this.drag.is_some() {
+                this.drag(e, w, cx);
+            }
+        });
+        canvas(
+            |bounds, _, _| bounds,
+            move |_, bounds, w, _| {
+                w.on_mouse_event(move |e: &LongPressEvent, phase, w, cx| {
+                    if phase.capture() {
+                        touch(&(e.clone(), bounds), w, cx);
+                    }
+                });
+                w.on_mouse_event(move |e: &MouseMoveEvent, phase, w, cx| {
+                    if phase.capture() {
+                        motion(e, w, cx);
+                    }
+                });
+            },
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+    }
+    fn select_by_touch(
+        &mut self,
+        e: &LongPressEvent,
+        bounds: Bounds<Pixels>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if e.phase == TouchPhase::Started {
+            if self.context_menu().is_some_and(|m| {
+                m.read(cx)
+                    .surface_bounds()
+                    .is_some_and(|b| b.contains(&e.start_position))
+            }) {
+                return;
+            }
+            if !self.field.enabled
+                || !self.field.select_by_mouse
+                || !bounds.contains(&e.start_position)
+            {
+                return;
+            }
+            self.focus.focus(w, cx);
+            self.begin_selection(e.start_position, 2, false, w, cx);
+            // Holding text initially selects the word and opens its editing
+            // menu while the finger is down (TouchSequence::hold).
+            self.publish_primary_selection(cx);
+            self.show_context_menu(e.start_position, w, cx);
+            self.long_press = Some((e.start_position, false));
+            w.capture_long_press(&cx.entity());
+            w.prevent_default();
+            cx.stop_propagation();
+            return;
+        }
+        let Some((start, extending)) = self.long_press else {
+            return;
+        };
+        if !w.has_long_press_capture(&cx.entity()) {
+            return;
+        }
+        match e.phase {
+            TouchPhase::Moved => {
+                if !extending {
+                    let dx = f32::from(e.position.x - start.x);
+                    let dy = f32::from(e.position.y - start.y);
+                    if dx * dx + dy * dy < 64. {
+                        return;
+                    }
+                    if let Some(menu) = self.context_menu().cloned() {
+                        let entered = menu.update(cx, |m, cx| m.claim_held_row(e, w, cx));
+                        if entered {
+                            self.long_press = None;
+                            self.drag = None;
+                            self.stop_selection_scroll();
+                            return;
+                        }
+                        let in_margin = menu
+                            .read(cx)
+                            .surface_bounds()
+                            .is_some_and(|b| b.contains(&e.position));
+                        if in_margin && dx.abs() <= dy.abs() {
+                            return;
+                        }
+                        // Horizontal movement over the menu's margin or
+                        // movement away means word-selection, not choosing.
+                        menu.update(cx, |m, cx| m.close(w, cx));
+                    }
+                    self.long_press = Some((start, true));
+                }
+                self.extend_selection(e.position, w, cx);
+                self.update_selection_scroll(e.position, w, cx);
+            }
+            TouchPhase::Ended | TouchPhase::Cancelled => {
+                self.long_press = None;
+                self.stop_selection_scroll();
+                self.drag = None;
+                if e.phase == TouchPhase::Ended && extending {
+                    self.publish_primary_selection(cx);
+                    self.show_context_menu(e.position, w, cx);
+                }
+            }
+            TouchPhase::Started => {}
+        }
+        cx.stop_propagation();
+    }
+    /// The retained editing popup, so the host can observe/close it.
+    pub fn context_menu(&self) -> Option<&Entity<Menu>> {
+        self.context_menu
+            .as_ref()
+            .filter(|_| self.context_menu_open.get())
+    }
+    fn selection_focused(&self, w: &Window) -> bool {
+        self.field.enabled && (self.focus.is_focused(w) || self.context_menu_open.get())
+    }
+    fn context_press(&mut self, e: &MouseDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+        if !self.field.enabled || !self.field.context_menu_enabled {
+            return;
+        }
+        // Window::handlePointerButton focuses the field on every press,
+        // but right press does not move the caret or clear its selection.
+        self.focus.focus(w, cx);
+        self.show_context_menu(e.position, w, cx);
+        cx.stop_propagation();
+    }
+    fn show_context_menu(&mut self, p: Point<Pixels>, w: &mut Window, cx: &mut Context<Self>) {
+        if !self.field.enabled || !self.field.context_menu_enabled {
+            return;
+        }
+        if let Some(old) = self.context_menu.take() {
+            old.update(cx, |menu, cx| menu.close(w, cx));
+        }
+        let editable = !self.field.read_only;
+        let clipboard = self.field.echo_mode() == EchoMode::Normal;
+        let selection = !self.field.selection().is_empty();
+        let mut menu = Menu::new();
+        let mut actions = Vec::new();
+        let add = |m: &mut Menu, action: EditingAction, enabled: bool, visible: bool| {
+            let i = m.add_item(super::translation::tr(action.label()), || {}, "");
+            m.set_item_enabled(i, enabled);
+            m.set_item_visible(i, visible);
+            i
+        };
+        let mut put = |m: &mut Menu, action: EditingAction, enabled: bool, visible: bool| {
+            let i = add(m, action, enabled, visible);
+            if actions.len() <= i {
+                actions.resize(i + 1, None);
+            }
+            actions[i] = Some(action);
+        };
+        put(
+            &mut menu,
+            EditingAction::Undo,
+            self.field.can_undo(),
+            editable,
+        );
+        put(
+            &mut menu,
+            EditingAction::Redo,
+            self.field.can_redo(),
+            editable,
+        );
+        if editable {
+            menu.add_separator();
+        }
+        put(
+            &mut menu,
+            EditingAction::Cut,
+            selection && clipboard,
+            editable,
+        );
+        put(&mut menu, EditingAction::Copy, selection && clipboard, true);
+        put(&mut menu, EditingAction::Paste, true, editable);
+        put(&mut menu, EditingAction::Delete, selection, editable);
+        menu.add_separator();
+        put(
+            &mut menu,
+            EditingAction::SelectAll,
+            !self.field.text().is_empty(),
+            true,
+        );
+        let open = self.context_menu_open.clone();
+        menu.on_closed = Some(Rc::new(move || open.set(false)));
+        let menu = cx.new(|_| menu);
+        self.menu_subscription =
+            Some(
+                cx.subscribe_in(&menu, w, move |this, _, event: &MenuEvent, w, cx| {
+                    if let MenuEvent::Activated(indices) = event
+                        && let [i] = indices.as_slice()
+                        && let Some(Some(action)) = actions.get(*i)
+                    {
+                        let rev = this.field.revision();
+                        this.editing_action(*action, cx);
+                        this.edited(rev, w, cx);
+                    }
+                    cx.notify();
+                }),
+            );
+        self.context_menu_open.set(true);
+        self.context_menu = Some(menu.clone());
+        menu.update(cx, |m, cx| m.popup(p, w, cx));
+        cx.notify();
+    }
+    fn editing_action(&mut self, action: EditingAction, cx: &mut Context<Self>) {
+        match action {
+            EditingAction::Undo => {
+                self.field.undo();
+            }
+            EditingAction::Redo => {
+                self.field.redo();
+            }
+            EditingAction::Cut => {
+                if let Some(s) = self.field.cut() {
+                    cx.write_to_clipboard(ClipboardItem::new_string(s));
+                }
+            }
+            EditingAction::Copy => {
+                if let Some(s) = self.field.copy() {
+                    cx.write_to_clipboard(ClipboardItem::new_string(s));
+                }
+            }
+            EditingAction::Paste => {
+                if self.field.editable()
+                    && self.field.clipboard_enabled
+                    && let Some(s) = cx.read_from_clipboard().and_then(|i| i.text())
+                {
+                    self.field.paste(&s);
+                }
+            }
+            EditingAction::Delete => {
+                if !self.field.selection().is_empty() {
+                    self.field.delete(true, false);
+                }
+            }
+            EditingAction::SelectAll => self.field.select_all(),
+        }
     }
     fn key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         if !self.field.enabled {
@@ -279,35 +633,19 @@ impl TextFieldView {
         let m = e.keystroke.modifiers;
         if m.control && !m.alt && !m.platform {
             match key {
-                "a" => self.field.select_all(),
-                "c" => {
-                    if let Some(s) = self.field.copy() {
-                        cx.write_to_clipboard(ClipboardItem::new_string(s));
-                    }
-                }
-                "x" => {
-                    if let Some(s) = self.field.cut() {
-                        cx.write_to_clipboard(ClipboardItem::new_string(s));
-                    }
-                }
-                "v" => {
-                    if self.field.editable()
-                        && self.field.clipboard_enabled
-                        && let Some(s) = cx.read_from_clipboard().and_then(|i| i.text())
-                    {
-                        self.field.paste(&s);
-                    }
-                }
-                "z" => {
+                "a" => self.editing_action(EditingAction::SelectAll, cx),
+                "c" => self.editing_action(EditingAction::Copy, cx),
+                "x" => self.editing_action(EditingAction::Cut, cx),
+                "v" => self.editing_action(EditingAction::Paste, cx),
+                "z" => self.editing_action(
                     if m.shift {
-                        self.field.redo();
+                        EditingAction::Redo
                     } else {
-                        self.field.undo();
-                    }
-                }
-                "y" => {
-                    self.field.redo();
-                }
+                        EditingAction::Undo
+                    },
+                    cx,
+                ),
+                "y" => self.editing_action(EditingAction::Redo, cx),
                 _ => {
                     if !self.navigation(key, m, w, cx) {
                         return;
@@ -374,6 +712,29 @@ impl TextFieldView {
         true
     }
 }
+#[derive(Clone, Copy)]
+enum EditingAction {
+    Undo,
+    Redo,
+    Cut,
+    Copy,
+    Paste,
+    Delete,
+    SelectAll,
+}
+impl EditingAction {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Undo => "Undo",
+            Self::Redo => "Redo",
+            Self::Cut => "Cut",
+            Self::Copy => "Copy",
+            Self::Paste => "Paste",
+            Self::Delete => "Delete",
+            Self::SelectAll => "Select All",
+        }
+    }
+}
 fn hs(c: Color) -> Hsla {
     Rgba::from(c).into()
 }
@@ -384,7 +745,13 @@ fn ink(r: &Option<ColorRecipe>, default: Color, p: &ColorProvider) -> Hsla {
 impl Render for TextFieldView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.area.is_some() {
-            return self.area_element(window, cx);
+            let mut area = self
+                .area_element(window, cx)
+                .child(self.long_press_layer(cx));
+            if let Some(menu) = &self.context_menu {
+                area = area.child(menu.clone());
+            }
+            return area;
         }
         let theme = Theme::current(cx);
         let provider = ColorProvider::current(cx);
@@ -429,7 +796,7 @@ impl Render for TextFieldView {
             |s| ink(&s.fill, theme.second_background, provider),
         );
         let glyph = search.map(|s| ink(&s.glyph_color, theme.text, provider));
-        let focused = self.focus.is_focused(window) && f.enabled;
+        let focused = self.selection_focused(window);
         let border = if focused { hs(theme.highlight) } else { bg };
         let frame = search.is_some() || f.frame_visible;
         let radius = if search.is_some() {
@@ -516,7 +883,8 @@ impl Render for TextFieldView {
         .round()
         .max(1.)
             / scale);
-        let draw_caret = focused && window.is_window_active() && self.caret_on;
+        let draw_caret =
+            self.focus.is_focused(window) && focused && window.is_window_active() && self.caret_on;
         let view = cx.entity();
         let focus = self.focus.clone();
         let register = f.accepts_ime();
@@ -543,7 +911,7 @@ impl Render for TextFieldView {
             .track_focus(&self.focus)
             .tab_stop(f.enabled)
             .on_mouse_down(MouseButton::Left, cx.listener(Self::press))
-            .on_mouse_move(cx.listener(Self::drag))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::context_press))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::release))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::release))
             .on_key_down(cx.listener(Self::key));
@@ -714,6 +1082,10 @@ impl Render for TextFieldView {
                         ),
                 );
             }
+        }
+        el = el.child(self.long_press_layer(cx));
+        if let Some(menu) = &self.context_menu {
+            el = el.child(menu.clone());
         }
         el
     }

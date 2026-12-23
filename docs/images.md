@@ -12,9 +12,9 @@ frame callbacks. There is no Skia replacement or custom shader.
   prefix even if the gzip stream is incomplete.
   Recognised formats: PNG/APNG, JPEG, GIF, WebP, BMP, TIFF, ICO, TGA,
   portable bitmaps/graymaps/pixmaps, SVG/SVGZ, XBM, and PNG members of ICNS.
-  SVG rasterisation does not fetch external resources. HEIF/AVIF/JPEG XL remain open;
+  SVG rasterisation does not fetch external resources. On 64-bit Linux, [optional native codecs](native-image-codecs.md) provide HEIF/AVIF and JPEG XL using installed libheif/libjxl;
   ICC/SDR source-profile conversion is now provided by the native raster adapter
-  described in [raster.md](raster.md).
+  described in [raster.md](raster.md). WBMP is not supported.
 * Retain a `ui::image_view::ImageView` in your GPUI view and render
   `.element("picture")` inside a **sized** parent. Supply a local path or
   `set_image`/`set_pixels`, with a device pixel ratio. File jobs are native

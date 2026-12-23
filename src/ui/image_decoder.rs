@@ -62,6 +62,14 @@ fn decode_bytes(bytes: &[u8], path: Option<&Path>, turn: bool, extent: u32) -> O
         };
         return (!raw.is_null()).then(|| raw.into_image());
     }
+    #[cfg(all(
+        feature = "native-image-codecs",
+        target_os = "linux",
+        target_pointer_width = "64"
+    ))]
+    if let Some(format) = super::native_image_codecs::recognize(bytes) {
+        return super::native_image_codecs::decode(format, bytes);
+    }
     let bytes = if super::image_formats::is_icns(bytes) {
         super::image_formats::icns_png(bytes, extent)?
     } else {

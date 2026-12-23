@@ -23,8 +23,8 @@ fn picture(w: u32, h: u32) -> ImageInfo {
         ..Default::default()
     }
 }
-pub const fn image_mime_types() -> &'static [&'static str] {
-    &[
+pub fn image_mime_types() -> &'static [&'static str] {
+    const PORTABLE: &[&str] = &[
         "image/png",
         "image/apng",
         "image/jpeg",
@@ -41,7 +41,37 @@ pub const fn image_mime_types() -> &'static [&'static str] {
         "image/x-portable-bitmap",
         "image/x-xbitmap",
         "image/x-icns",
-    ]
+    ];
+    #[cfg(all(
+        feature = "native-image-codecs",
+        target_os = "linux",
+        target_pointer_width = "64"
+    ))]
+    {
+        static MIME_TYPES: std::sync::LazyLock<Vec<&'static str>> =
+            std::sync::LazyLock::new(|| {
+                let supported = super::native_image_codecs::support();
+                let mut types = PORTABLE[..9].to_vec();
+                if supported.heif {
+                    types.push("image/heif");
+                }
+                if supported.avif {
+                    types.push("image/avif");
+                }
+                if supported.jxl {
+                    types.push("image/jxl");
+                }
+                types.extend_from_slice(&PORTABLE[9..]);
+                types
+            });
+        &MIME_TYPES
+    }
+    #[cfg(not(all(
+        feature = "native-image-codecs",
+        target_os = "linux",
+        target_pointer_width = "64"
+    )))]
+    PORTABLE
 }
 #[cfg(feature = "gpui-fast")]
 pub(crate) type FileStamp = (std::time::SystemTime, u64, u64);
@@ -283,7 +313,25 @@ fn ico(p: &[u8]) -> Option<ImageInfo> {
     Some(best)
 }
 fn read(path: &Path, mime: &str) -> Option<ImageInfo> {
+    #[cfg(all(
+        feature = "native-image-codecs",
+        target_os = "linux",
+        target_pointer_width = "64"
+    ))]
+    if matches!(mime, "image/heif" | "image/avif") {
+        let (w, h) = super::native_image_codecs::heif_info(path)?;
+        return Some(picture(w, h));
+    }
     let f = regular_file(path)?;
+    #[cfg(all(
+        feature = "native-image-codecs",
+        target_os = "linux",
+        target_pointer_width = "64"
+    ))]
+    if mime == "image/jxl" {
+        let (w, h) = super::native_image_codecs::jxl_info(&read_head(f, 64 * 1024)?)?;
+        return Some(picture(w, h));
+    }
     if mime == "image/gif" {
         return gif(BufReader::new(f));
     }

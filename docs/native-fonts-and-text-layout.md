@@ -49,9 +49,9 @@ metadata and selects the registered family, weight and slant. `shape`,
 that substituted another family instead of using its glyphs. GPUI's public
 API cannot force a particular file face if another installation has the
 same family/style, or emit a missing-glyph box from that exact face.
-An ambiguous face *within* a collection returns an error. Standalone
-unshaped glyphs cut to a transparent bitmap (upstream `renderFontGlyphs`)
-are not offered as an approximation. `font_fallback::resolved_typeface_for`
+An ambiguous face *within* a collection returns an error. The separate native [file glyph thumbnail](font-glyph-preview.md) draws
+nominal file glyphs into a tightly cropped premultiplied bitmap using
+Linux GPUI itself. It is not an offscreen Skia renderer. `font_fallback::resolved_typeface_for`
 queries the actual GPUI native run font rather than assuming Fontconfig and
 the active rendering backend chose the same file.
 
@@ -75,8 +75,9 @@ source switch to *dim* emoji together with text has no direct equivalent.
 An exact pixel match is not asserted.
 
 ```sh
-cargo test --locked --no-default-features --test font_file_test
-cargo test --locked --features gpui-test-support --test gpui_text_layout_test
+cargo test --locked --no-default-features --test model_suite font_file_test::
+cargo test --locked --features gpui-test-support --test gpui_suite gpui_text_layout_test::
+cargo test --locked --features gallery-capture --test gpui_linux_font_smoke -- --include-ignored
 ```
 
 The Fontconfig test uses an installed system font and checks both positive
@@ -84,3 +85,15 @@ metadata/identity and real fallback. Additional named upstream fixtures
 need the distribution's Inter/CJK font packages. The headless GPUI tests
 exercise the real toolkit layout, painting and hit-test API using GPUI's
 test window; these are not a screen capture of a Linux compositor.
+
+The last command is separate from the default GPUI test window. With the
+Linux native platform and working Vulkan (including Mesa lavapipe), it checks
+registered file selection/size, visual RTL caret positions, and actual WGPU
+screenshot pixels for two styled ranges. Set `LAWN_TEXT_SCREENSHOT` to a PNG
+path to retain the same capture. This tests rendering offscreen; it is not a
+Wayland compositor test.
+
+`vertical_metrics::FontTables` implements the original per-face ascent, descent,
+x-height and cap-height rounding. Pass the effective fontconfig hint setting
+and device scale to obtain the source’s 26.6 logical metrics; native GPUI
+window metrics still reflect its chosen font and backend.

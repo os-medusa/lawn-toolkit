@@ -8,6 +8,7 @@ description = "Lawn desktop UI toolkit, a Rust port of Cutefish Toolkit"
 repository = "https://github.com/os-medusa/lawn-toolkit"
 
 [features]
+native-image-codecs = ["dep:libloading"]
 default = ["gpui-fast"]
 gpui-fast = ["dep:gpui", "dep:icu_casemap", "dep:unicode-bidi"]
 gpui-test-support = ["gpui-fast", "gpui/test-support"]
@@ -20,6 +21,7 @@ dbus-test-support = ["dbus", "zbus/bus-impl"]
 wayland-extensions = ["dep:wayland-client", "dep:wayland-protocols", "dep:wayland-backend", "dep:wayland-scanner", "dep:raw-window-handle", "dep:bitflags", "dep:wayland-sys"]
 
 [dependencies]
+libloading = { version = "=0.8.9", optional = true }
 rspolib = "=0.1.2"
 tr = { version = "=0.1.11", default-features = false, features = ["mo-translator"] }
 gpui = { package = "gpui-fast", version = "=0.1.24", default-features = false, optional = true }
@@ -93,4 +95,14 @@ required-features = ["gallery"]
 [[test]]
 name = "gpui_linux_font_smoke"
 path = "tests/gpui_linux_font_smoke.rs"
+required-features = ["gallery-capture"]
+
+[[test]]
+name = "gpui_linux_glyph_bitmap"
+path = "tests/gpui_linux_glyph_bitmap.rs"
+required-features = ["gallery-capture"]
+
+[[test]]
+name = "gpui_linux_fallback"
+path = "tests/gpui_linux_fallback.rs"
 required-features = ["gallery-capture"]

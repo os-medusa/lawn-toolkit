@@ -3091,6 +3091,7 @@ dependencies = [
  "kurbo",
  "lawn-locale-icu",
  "libc",
+ "libloading",
  "linked-hash-map",
  "md-5",
  "moxcms",

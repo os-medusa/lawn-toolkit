@@ -396,6 +396,52 @@ fn start_command(entry: &DesktopEntry, uri: &str, token: &str) -> bool {
     let dir = (!entry.working_directory.is_empty()).then(|| Path::new(&entry.working_directory));
     Process::start_detached(exe, args, dir, &env).is_ok()
 }
+#[cfg(feature = "dbus")]
+const RUNTIME: &str = "org.cutefish.AppRuntime";
+
+#[cfg(feature = "dbus")]
+async fn start_runtime(
+    bus: &zbus::Connection,
+    destination: &str,
+    entry: &DesktopEntry,
+    uri: &str,
+    token: &str,
+    fallback: impl FnOnce() -> bool,
+) -> bool {
+    // Keep the original Reply distinction: only a D-Bus call error (including
+    // a timeout) starts Exec directly. A successful reply with no uint32
+    // argument does not launch a second process. Extra trailing arguments
+    // are allowed by the original Reply::value<uint32_t>(0).
+    let response = futures_lite::future::or(
+        async {
+            bus.call_method(
+                Some(destination),
+                "/AppRuntime",
+                Some(RUNTIME),
+                "launchApplication",
+                &(&entry.path, vec![uri], token),
+            )
+            .await
+            .ok()
+        },
+        async {
+            async_io::Timer::after(Duration::from_secs(5)).await;
+            None
+        },
+    )
+    .await;
+    match response {
+        Some(message) => {
+            super::dbus_types::argument::<u32>(&message, 0)
+                .ok()
+                .flatten()
+                .unwrap_or(0)
+                != 0
+        }
+        None => fallback(),
+    }
+}
+
 fn start_handler(
     ev: &Rc<EventLoop>,
     r: &Rc<ApplicationRegistry>,
@@ -412,21 +458,18 @@ fn start_handler(
     #[cfg(feature = "dbus")]
     if let Ok(bus) = super::dbus::Connection::session() {
         let entry = (*entry).clone();
-        let mut p = bus.proxy(
-            "org.cutefish.AppRuntime",
-            "/AppRuntime",
-            "org.cutefish.AppRuntime",
-        );
-        p.set_timeout(Duration::from_secs(5));
         ThreadPool::global()
             .run(
                 ev,
                 move || {
-                    let result: super::dbus::Reply<u32> = p.call_blocking(
-                        "launchApplication",
-                        &(entry.path.clone(), vec![uri.clone()], token.clone()),
-                    );
-                    result.map_or_else(|_| start_command(&entry, &uri, &token), |pid| pid != 0)
+                    async_io::block_on(start_runtime(
+                        bus.native(),
+                        RUNTIME,
+                        &entry,
+                        &uri,
+                        &token,
+                        || start_command(&entry, &uri, &token),
+                    ))
                 },
                 done,
             )
@@ -495,6 +538,111 @@ pub fn open_uri(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "dbus-test-support")]
+    #[test]
+    fn app_runtime_replies_only_fall_back_on_call_error() {
+        use futures_lite::{StreamExt, future};
+        use std::cell::Cell;
+        use zbus::{
+            Guid, MessageStream,
+            connection::{Builder, socket::Channel},
+        };
+
+        async_io::block_on(async {
+            let (a, b) = Channel::pair();
+            let guid = Guid::generate();
+            let server = Builder::authenticated_socket(a, guid.clone())
+                .unwrap()
+                .p2p()
+                .unique_name(":1.10")
+                .unwrap()
+                .build()
+                .await
+                .unwrap();
+            let client = Builder::authenticated_socket(b, guid)
+                .unwrap()
+                .p2p()
+                .unique_name(":1.11")
+                .unwrap()
+                .build()
+                .await
+                .unwrap();
+            let mut incoming = MessageStream::from(&server);
+            // A .app bundle path is passed to AppRuntime unchanged, just like
+            // a .desktop path; argv expansion is only the fallback's job.
+            let entry = DesktopEntry {
+                path: "/Applications/Two Words.app".into(),
+                bundle: true,
+                ..Default::default()
+            };
+            let uri = "test+scheme:two words;end";
+            let token = "activation token value";
+            let fallback_calls = Cell::new(0);
+            for (kind, expected, fallback) in [
+                ("pid", true, 0),
+                ("zero", false, 0),
+                ("trailing", true, 0),
+                ("wrong", false, 0),
+                ("empty", false, 0),
+                ("wrapped", false, 0),
+                ("error", true, 1),
+                ("timeout", true, 1),
+            ] {
+                let reply = async {
+                    let call = incoming.next().await.unwrap().unwrap();
+                    let header = call.header();
+                    assert_eq!(header.destination().unwrap().as_str(), ":1.10");
+                    assert_eq!(header.path().unwrap().as_str(), "/AppRuntime");
+                    assert_eq!(header.interface().unwrap().as_str(), RUNTIME);
+                    assert_eq!(header.member().unwrap().as_str(), "launchApplication");
+                    assert_eq!(
+                        call.body()
+                            .deserialize::<(String, Vec<String>, String)>()
+                            .unwrap(),
+                        (entry.path.clone(), vec![uri.to_owned()], token.to_owned())
+                    );
+                    match kind {
+                        "pid" => server.reply(&header, &(42u32,)).await.unwrap(),
+                        "zero" => server.reply(&header, &(0u32,)).await.unwrap(),
+                        "trailing" => server.reply(&header, &(19u32, "extra")).await.unwrap(),
+                        "wrong" => server.reply(&header, &(19i32,)).await.unwrap(),
+                        "empty" => server.reply(&header, &()).await.unwrap(),
+                        "wrapped" => server
+                            .reply(&header, &(zbus::zvariant::Value::new(42u32),))
+                            .await
+                            .unwrap(),
+                        "error" => server
+                            .reply_error(
+                                &header,
+                                "org.freedesktop.DBus.Error.ServiceUnknown",
+                                &("runtime unavailable",),
+                            )
+                            .await
+                            .unwrap(),
+                        "timeout" => (), // No reply: the original 5-second deadline applies.
+                        _ => unreachable!(),
+                    }
+                };
+                let started = std::time::Instant::now();
+                let launch = start_runtime(&client, ":1.10", &entry, uri, token, || {
+                    fallback_calls.set(fallback_calls.get() + 1);
+                    true
+                });
+                let completed =
+                    future::or(async { Some(future::zip(reply, launch).await) }, async {
+                        async_io::Timer::after(Duration::from_secs(8)).await;
+                        None
+                    })
+                    .await
+                    .expect("in-process AppRuntime peer stalled");
+                assert_eq!(completed.1, expected, "{kind}");
+                if kind == "timeout" {
+                    assert!(started.elapsed() >= Duration::from_secs(5));
+                }
+                assert_eq!(fallback_calls.replace(0), fallback, "{kind}");
+            }
+        });
+    }
     #[test]
     fn parent_generations_aliases_and_duplicate_entries() {
         let dir = tempfile::tempdir().unwrap();

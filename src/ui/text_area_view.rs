@@ -71,6 +71,50 @@ impl NativeArea {
             .min(l.rows.len() - 1);
         Layout::hit_x(&l.rows[i], p.x)
     }
+    fn visible_selection_bounds(&self, l: &Layout) -> Bounds<Pixels> {
+        let p = self.style.padding;
+        Bounds::new(
+            l.viewport.origin - point(px(p.left as f32), px(p.top as f32)),
+            l.viewport.size + size(px((p.left + p.right) as f32), px((p.top + p.bottom) as f32)),
+        )
+    }
+    pub(super) fn selection_outside(&self, p: Point<Pixels>) -> bool {
+        self.cache
+            .borrow()
+            .as_ref()
+            .is_some_and(|l| !self.visible_selection_bounds(l).contains(&p))
+    }
+    /// Original 30ms selection auto-scroll: half the distance beyond the
+    /// edge each tick, with scroll position clamped to the actual content.
+    /// A native ancestor scroll handle is not accessible from this view;
+    /// this is the internally constrained TextArea viewport case.
+    pub(super) fn scroll_selection(&self, p: Point<Pixels>) -> bool {
+        let mut cache = self.cache.borrow_mut();
+        let Some(l) = cache.as_mut() else {
+            return false;
+        };
+        let visible = self.visible_selection_bounds(l);
+        let dy = if p.y < visible.top() {
+            p.y - visible.top()
+        } else if p.y > visible.bottom() {
+            p.y - visible.bottom()
+        } else {
+            px(0.)
+        };
+        let y = (self.scroll.get() + dy / 2.)
+            .clamp(px(0.), (l.height - l.viewport.size.height).max(px(0.)));
+        let delta = y - self.scroll.get();
+        if delta == px(0.) {
+            return false;
+        }
+        self.scroll.set(y);
+        // The current hit-test geometry must follow the newly scrolled
+        // content before extending the selection.
+        for row in &mut l.rows {
+            row.origin.y -= delta;
+        }
+        true
+    }
     pub(super) fn bounds_for_range(&self, r: Range<usize>) -> Option<Bounds<Pixels>> {
         let l = self.cache.borrow();
         let l = l.as_ref()?;
@@ -311,7 +355,7 @@ impl TextFieldView {
         let s = &area.style;
         let theme = Theme::current(cx);
         let p = ColorProvider::current(cx);
-        let focused = self.focus.is_focused(w) && f.enabled;
+        let focused = self.selection_focused(w);
         let text = f.display_text();
         let prompt = text.is_empty() && !f.placeholder.is_empty();
         let mut font = w.text_style().font();
@@ -330,7 +374,7 @@ impl TextFieldView {
         .max(1.));
         let ts = w.text_system();
         let id = ts.resolve_font(&font);
-        let line_height = (ts.ascent(id, font_size) + ts.descent(id, font_size))
+        let line_height = (ts.ascent(id, font_size).abs() + ts.descent(id, font_size).abs())
             .ceil()
             .max(px(1.));
         let normal = ink(
@@ -399,12 +443,16 @@ impl TextFieldView {
         let f = &self.field;
         let area = self.area.as_ref().unwrap();
         let s = &area.style;
-        let focused = self.focus.is_focused(w) && f.enabled;
+        let focused = self.selection_focused(w);
         let (doc, normal) = self.area_document(w, cx);
         let marked = f.marked_bytes();
         let theme = Theme::current(cx);
         let register = f.accepts_ime();
-        let draw_caret = focused && w.is_window_active() && self.caret_on && !f.read_only;
+        let draw_caret = self.focus.is_focused(w)
+            && focused
+            && w.is_window_active()
+            && self.caret_on
+            && !f.read_only;
         let view = cx.entity();
         let focus = self.focus.clone();
         let cache = area.cache.clone();
@@ -425,7 +473,7 @@ impl TextFieldView {
             .overflow_hidden()
             .cursor(CursorStyle::IBeam)
             .on_mouse_down(MouseButton::Left, cx.listener(Self::press))
-            .on_mouse_move(cx.listener(Self::drag))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::context_press))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::release))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::release))
             .on_key_down(cx.listener(Self::key))

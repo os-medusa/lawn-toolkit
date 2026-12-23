@@ -689,3 +689,6 @@ impl FontConfiguration {
         ready
     }
 }
+
+#[cfg(feature = "gpui-fast")]
+pub use super::font_bitmap::render_font_glyphs;

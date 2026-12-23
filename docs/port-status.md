@@ -29,7 +29,7 @@ Modules already covered by GPUI/Rust do not need a second implementation. Preser
 | `base/locale` | Ported portable locale handling; optional native ICU4C verified against 209 reference outputs |
 | `base/logging` | Ported/tested original levels and worker behavior |
 | `base/lru_cache` | Ported/tested: Rust data and ownership adaptation; see source notes |
-| `base/mime_apps` | Ported/tested default/added/removed lists, inheritance and native handler argv fallback; actual D-Bus activator needs session integration |
+| `base/mime_apps` | Ported/tested list/alias/handler semantics and native D-Bus launch reply/fallback using actual in-process peer; external session activation unverified |
 | `base/mime_database` | Ported/tested aliases and parent relationships |
 | `base/paths` | Ported/tested Unix/XDG paths |
 | `base/process` | Ported/tested actual Unix child process I/O, lifecycle and termination |
@@ -102,12 +102,12 @@ Modules already covered by GPUI/Rust do not need a second implementation. Preser
 | `ui/icon_image` | Partial: native provider cache, fill layout and device sprite placement verified at 1×/2×; exact Skia fractional placement unavailable |
 | `ui/icon_loader` | Ported/tested theme lookup, GTK cache validation, size/plate/tint, native asset preload and fallback; unsupported codec differences documented |
 | `ui/image` | Ported/tested ARGB image and PNG roundtrip; stock codecs |
-| `ui/image_decoder` | Partial: original partial-file formats and image-rs codecs; unsupported HEIF/JXL/etc documented |
-| `ui/image_formats` | Partial: native codecs plus original partial PNM/TGA/XBM/ICNS helpers; unsupported codecs documented |
-| `ui/image_info` | Partial: native headers/metadata, original bounded partial JPEG/SVGZ recognition; remaining codecs documented |
+| `ui/image_decoder` | Partial: original partial-file and image-rs plus optional native HEIF/AVIF/JPEG XL; unsupported WBMP and profile limitations documented |
+| `ui/image_formats` | Partial: native codecs plus optional native HEIF/AVIF/JPEG XL and PNM/TGA/XBM/ICNS helpers; WBMP remains unsupported |
+| `ui/image_info` | Partial: native bounded JPEG/SVGZ plus optional libheif/libjxl header metadata; remaining codec differences documented |
 | `ui/image_view` | Ported native file asset, status, DPR, four fill modes and LRU replacement; supported codec differences documented |
 | `ui/keys` | Ported/tested GPUI key conversions |
-| `ui/label` | Partial: native styled text, elision and layout; no exact Skia raster/line ink or link hit testing |
+| `ui/label` | Partial: native styled text, wrapped/aligned visible-link hit testing, baseline, geometry and elision; exact Skia raster ink unavailable |
 | `ui/layer` | Partial: native GPUI cached entity/layers; custom backdrop sampling not exposed |
 | `ui/layout` | Ported/tested original box/grid measurements with native element layout |
 | `ui/line_break_unicode` | Ported/tested original Unicode line-break semantics via shared line-break implementation |
@@ -139,16 +139,16 @@ Modules already covered by GPUI/Rust do not need a second implementation. Preser
 | `ui/slider` | Partial: native input/drag, snap, ticks; touch arbitration gap |
 | `ui/smooth_rectangle` | Ported/tested original curvature geometry |
 | `ui/status_item` | Partial: original protocol and data model, native assigned surface role not available through GPUI |
-| `ui/styled_label` | Ported/tested styled label model |
+| `ui/styled_label` | Ported/tested native styled label with foreground geometry preserved despite shadow |
 | `ui/subsurface` | Partial: stock GPUI native/external GPU surfaces; below-base and role semantics explicitly unavailable |
 | `ui/surrounding_text` | Ported/tested bounded text and UTF-8/UTF-16 boundaries |
 | `ui/switch` | Ported native switch |
 | `ui/test_driver` | Partial: native entity test helper API; unsupported external compositor introspection documented |
 | `ui/test_input` | Partial: GPUI TestApp native input helpers; raw evdev/compositor injection unavailable |
-| `ui/text_area` | Partial: native multiline view, IME, editing, wrap, caret bounds and navigation; context popup/outside autoscroll and exact native hints remain |
+| `ui/text_area` | Partial: native multiline view, IME, editing, original context menu and internal viewport selection autoscroll; native hints and ancestor scrolling gaps documented |
 | `ui/text_configuration` | Ported native configuration/locale rules |
-| `ui/text_context` | Partial: GPUI native text, Fontconfig and face metrics; original glyph rasterization not identical |
-| `ui/text_field` | Partial: native single-line UI, IME, privacy and available native hints; context menu and exact Wayland configuration remaining |
+| `ui/text_context` | Partial: native text, Fontconfig, face metrics and original vertical table/hint rules; original raster not identical |
+| `ui/text_field` | Partial: native single-line UI, original editing menu and actions, hold-selection, IME privacy and hints; exact Wayland configuration remaining |
 | `ui/text_layout` | Partial: GPUI native paragraph, styles, line positions, cursor geometry; no exact Skia glyph pixels |
 | `ui/text_lines` | Partial: line geometry using native GPUI shaping; no Skia-identical rendering |
 | `ui/theme` | Partial: palette/metrics and GPUI application state, optional original D-Bus AppearanceWatcher; external desktop service not verified |

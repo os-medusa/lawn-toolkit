@@ -39,6 +39,7 @@ pub struct TextField {
     pub read_only: bool,
     pub enabled: bool,
     pub clipboard_enabled: bool,
+    pub context_menu_enabled: bool,
     pub font_size: f32,
     pub font_weight: f32,
     pub font_family: String,
@@ -78,6 +79,7 @@ impl TextField {
             read_only: false,
             enabled: true,
             clipboard_enabled: true,
+            context_menu_enabled: true,
             font_size: 0.,
             font_weight: 400.,
             font_family: String::new(),
@@ -281,6 +283,14 @@ impl TextField {
             }
         });
         rev != self.revision()
+    }
+    /// The original menu uses the undo stack to choose its enabled state.
+    /// The actual edit methods still enforce read-only/password rules.
+    pub(crate) fn can_undo(&self) -> bool {
+        self.edit.can_undo()
+    }
+    pub(crate) fn can_redo(&self) -> bool {
+        self.edit.can_redo()
     }
     pub fn undo(&mut self) -> bool {
         if !self.editable() || self.echo == EchoMode::Password {
