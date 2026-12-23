@@ -9,6 +9,8 @@ repository = "https://github.com/os-medusa/lawn-toolkit"
 [features]
 default = ["gpui-fast"]
 gpui-fast = ["dep:gpui"]
+gpui-test-support = ["gpui-fast", "gpui/test-support"]
 
 [dependencies]
 gpui = { package = "gpui-fast", version = "=0.1.24", default-features = false, optional = true }
+icu_segmenter = { version = "=2.4.0", default-features = false, features = ["compiled_data"] }
