@@ -203,6 +203,10 @@ mod native {
                 w.toggle_fullscreen()
             }
         }
+        /// Requests pointer/touch passthrough on the live native Wayland window.
+        pub fn set_input_transparent(w: &mut NativeWindow, transparent: bool) {
+            crate::ui::platform_window::set_input_transparent(w, transparent);
+        }
         pub fn resize(w: &mut NativeWindow, s: SizeF) {
             w.resize(size(
                 px(s.width.round() as f32),

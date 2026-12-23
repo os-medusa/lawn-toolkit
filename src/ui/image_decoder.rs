@@ -79,7 +79,18 @@ fn decode_bytes(bytes: &[u8], path: Option<&Path>, turn: bool, extent: u32) -> O
         let i = super::image_formats::decode_xbm(bytes);
         return (!i.is_null()).then_some(i);
     }
-    let fmt = image::guess_format(bytes).ok().or_else(|| {
+    let guessed = image::guess_format(bytes).ok();
+    #[cfg(all(
+        feature = "native-image-codecs",
+        target_os = "linux",
+        target_pointer_width = "64"
+    ))]
+    if guessed.is_none()
+        && let Some(image) = super::native_image_codecs::decode_wbmp(bytes)
+    {
+        return Some(image);
+    }
+    let fmt = guessed.or_else(|| {
         path.and_then(|p| p.extension())
             .and_then(image::ImageFormat::from_extension)
     })?;

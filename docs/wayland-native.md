@@ -71,6 +71,12 @@ swap. Native position/scale/state observations are limited to what GPUI
 exports. See [platform.md](platform.md) and [wayland-extensions.md](wayland-extensions.md)
 for restore, popup creation and compositor hint/effect adapters.
 
+The original pointer/touch passthrough request is available through the
+reexported `set_input_transparent(window, bool)`: true assigns an empty
+native input region and false restores the default. GPUI commits the
+Wayland surface request itself. This is not an opacity or keyboard-focus
+setting; see [platform.md](platform.md).
+
 The original window lifecycle also exposes explicit activation tokens,
 foreign-window handle export/parenting, arbitrary resize hints, cursor
 bitmap, Wayland popup resize/reposition, compositor status/desktop roles,

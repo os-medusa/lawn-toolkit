@@ -9,6 +9,15 @@ or a real system/compositor behavior that needs a different test host.
 We do not infer pixel identity, security-sensitive protocol support, or
 a working desktop compositor from a TestApp/model result.
 
+At the end of the stock-GPUI migration, the 166 rows contain 94
+ported/tested modules, 72 rows with explicit compatibility caveats, and
+zero unexamined/open modules. The 72 caveats can be grouped by their
+primary blocker: 6 primarily need real host/service verification;
+37 primarily concern renderer, raster or private GPU/backend contracts;
+29 primarily concern public/native platform behavior (including protocol
+roles, input semantics, exact codec differences and app-owned transfer).
+These are audit categories, not percentages of source or test coverage.
+
 ## Implemented native alternatives, not a second renderer
 
 - GPUI handles native windows, widget layout/input, text, images,
@@ -38,7 +47,7 @@ a working desktop compositor from a TestApp/model result.
 | Linux dock menu and original cross-window document transfer | A platform dock integration or explicit application-owned transfer policy, not a fake toolkit-only drag across unrelated windows. |
 
 Some format differences remain in the upstream implementation too (for
-example PQ/HLG and non-PNG ICNS). Optional native codecs use the actual
+example PQ/HLG and non-PNG ICNS). Optional native codecs (including legacy WBMP) use the actual
 system libraries, not a new decoder. See [native image
 codecs](native-image-codecs.md).
 

@@ -42,6 +42,9 @@ impl Default for EditableText {
     }
 }
 impl EditableText {
+    pub fn new() -> Self {
+        Self::default()
+    }
     pub fn text(&self) -> &str {
         &self.current.text
     }
@@ -67,8 +70,14 @@ impl EditableText {
         self.undo_index = 0;
         self.last_edit = Edit::None;
     }
+    pub fn selection_start(&self) -> usize {
+        self.cursor().min(self.anchor())
+    }
+    pub fn selection_end(&self) -> usize {
+        self.cursor().max(self.anchor())
+    }
     pub fn selection(&self) -> Range<usize> {
-        self.cursor().min(self.anchor())..self.cursor().max(self.anchor())
+        self.selection_start()..self.selection_end()
     }
     pub fn selected_text(&self) -> &str {
         &self.text()[self.selection()]

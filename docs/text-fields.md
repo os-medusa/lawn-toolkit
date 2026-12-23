@@ -25,15 +25,27 @@ let search = cx.new(|cx| SearchField::new("Search").into_view(window, cx));
 Use `TextFieldView::set_text` for programmatic changes to a live view. Observe
 `TextFieldEvent::{Changed, Edited, Accepted, EditingFinished}`. The `field`
 model in the view exposes style settings, validation, selection and text;
-call `cx.notify()` after changing styles. Search clear is a programmatic text
-change, not a typing edit. GPUI paints the shaped line and selection; there is
-no replacement painter.
+call `cx.notify()` after changing styles. Search has the original
+`set_fill`, `set_icon_metrics`, and `set_glyph_color` options (also available
+through a live view's `search_style`). The glyphs, hit area and circular
+pill track the actual layout height. Clear uses native pointer press/release
+and touch events, focuses the owning field without moving its caret, and
+emits a programmatic text change rather than a typing edit. GPUI paints the
+shaped line and selection; there is no replacement painter.
+
+The standalone `EditableText` covers the complete upstream public editing
+model, including separate selection endpoints, revision, Unicode navigation,
+UTF-16 maximum length and 100-state/coalescing undo history. Rust strings
+require valid UTF-8; ICU4X replaces SkUnicode's ICU segmentation, so exact
+word/grapheme boundaries may vary with Unicode data/version and dictionary
+implementation.
 
 ## Scope and differences
 
-This page describes the **single-line** fields. See [TextArea](text-area.md) for multiline editing. Cutefish's popup context menu, input
-purpose/hint flags, drag selection beyond the view bounds, and full touch
-selection handles are not implemented. Native text services control composition;
+This page describes the **single-line** fields. See [TextArea](text-area.md) for multiline editing. See [editing menu](editing_menu.md) for the native context menu, shortcut
+dispatch and out-of-field selection; [input and ancestor scrolling](selection-ancestor-scroll.md)
+describes the scroll integration. Full touch selection handles and Skia
+pixel-identical glyph positioning are not claimed. Native text services control composition;
 the GPUI adapter exposes its virtual composing range in UTF-16. Platform/font
 dependent baseline, bidirectional selection geometry and font hinting are GPUI's,
 not Skia's. Long placeholders are clipped, not explicitly elided by a Skia

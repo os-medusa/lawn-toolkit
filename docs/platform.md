@@ -41,6 +41,20 @@ The Linux GPUI backend retains its menu model in process and its dock-menu
 setter is a no-op. Lawn returns `DockMenuUnsupported` for that request; no
 shell-specific menu export protocol is implied.
 
+### Input passthrough
+
+`Window::set_input_transparent(w, true)` requests the original pointer/touch
+passthrough on a live Wayland window; false restores its whole-window input
+region. The same canonical native adapter is exposed as
+`ui::platform_window::set_input_transparent` and (with Wayland extensions)
+`wayland::wayland_window::set_input_transparent`. It calls GPUI's
+`Window::set_input_region(Some(&[]))` / `set_input_region(None)`, respectively,
+then requests a frame. GPUI's Wayland backend commits the region itself
+immediately, rather than waiting for the next frame as the original did.
+It does not change window opacity or keyboard focus. Other native backends
+may ignore this Wayland-specific request. Tests verify the exact region
+values and dispatch via GPUI TestApp, but not live compositor hit testing.
+
 ## Restore
 
 `WindowRestore::new(path, id)` reuses real `base::Settings` and its original

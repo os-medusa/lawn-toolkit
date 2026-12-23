@@ -78,6 +78,7 @@ mod heif;
 // JXL is a separately versioned public C ABI; never assume its structures
 // match another SONAME or a different major/minor version.
 mod jxl;
+mod wbmp;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CodecSupport {
@@ -132,4 +133,15 @@ pub(crate) fn heif_info(path: &Path) -> Option<(u32, u32)> {
 }
 pub(crate) fn jxl_info(data: &[u8]) -> Option<(u32, u32)> {
     jxl::info(data)
+}
+
+// WBMP has no unique magic; the callers try it only after recognised formats.
+pub(crate) fn wbmp_info(data: &[u8]) -> Option<(u32, u32)> {
+    wbmp::info(data)
+}
+pub(crate) fn decode_wbmp(data: &[u8]) -> Option<Image> {
+    wbmp::decode(data)
+}
+pub(crate) fn decode_wbmp_reader(reader: impl Read) -> Option<Image> {
+    wbmp::decode_reader(reader)
 }

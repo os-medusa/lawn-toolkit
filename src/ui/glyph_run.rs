@@ -66,11 +66,12 @@ pub use native::{GlyphRenderer, fill_device_rect, font_families};
 mod native {
     use super::*;
     use crate::ui::{
-        geometry::{Color, PointF, Rect},
+        geometry::{Color, PointF, Rect, SizeF},
         painter::{Painter, Unsupported},
     };
     use gpui::{
-        Font, FontFeatureTag, FontFeatures, ShapedLine, TextRun, Window, WindowTextSystem, px,
+        App, Font, FontFeatureTag, FontFeatures, LineLayout, ShapedGlyphs, ShapedLine, TextAlign,
+        TextRun, TransformationMatrix, Window, WindowTextSystem, point, px,
     };
     use std::collections::HashMap;
     impl FontSpec {
@@ -174,6 +175,164 @@ mod native {
             }
             Ok(self.shape(cluster, w.text_system())?.width().into())
         }
+        /// Native outline glyph scale/rotation, using GPUI Fast's public
+        /// ShapedLine::paint_transformed. Device stretch is about the requested
+        /// pivot relative to Painter's rounded origin, before Painter rotation.
+        /// Unit stretch and no rotation take the existing fast path.
+        ///
+        /// GPUI's polychrome sprites have no transformation matrix. Return an
+        /// error *before* drawing anything if transformed colour glyphs occur.
+        /// The native line API also requires App; no private Window access.
+        pub fn draw_stretched(
+            &mut self,
+            p: &mut Painter<'_>,
+            color: Color,
+            baseline: f64,
+            clusters: &[GlyphCluster<'_>],
+            stretch: SizeF,
+            stretch_origin: PointF,
+            cx: &mut App,
+        ) -> gpui::Result<()> {
+            let offset = p.offset();
+            let scale = p.scale();
+            let ox = f64::from(p.to_device(offset.x));
+            let oy = f64::from(p.to_device(offset.y));
+            // p.transform includes the logical painter offset; positions below
+            // include its rounded device-pixel counterpart already.
+            let [a, b, c, d, e, f] = p.transform().as_coeffs();
+            let turn = TransformationMatrix {
+                rotation_scale: [[a as f32, c as f32], [b as f32, d as f32]],
+                translation: [
+                    ((e - a * offset.x - c * offset.y) * scale) as f32,
+                    ((f - b * offset.x - d * offset.y) * scale) as f32,
+                ],
+            };
+            if [
+                stretch.width,
+                stretch.height,
+                stretch_origin.x,
+                stretch_origin.y,
+                baseline,
+            ]
+            .into_iter()
+            .any(|v| !v.is_finite())
+            {
+                return Err(Unsupported("non-finite glyph transform").into());
+            }
+            // A zero-axis stretch collapses the native sprite to zero area.
+            if stretch.width == 0. || stretch.height == 0. {
+                return Ok(());
+            }
+            let pivot_x = ox + stretch_origin.x;
+            let pivot_y = oy + stretch_origin.y;
+            let stretched = TransformationMatrix {
+                rotation_scale: [[stretch.width as f32, 0.], [0., stretch.height as f32]],
+                translation: [
+                    ((1. - stretch.width) * pivot_x) as f32,
+                    ((1. - stretch.height) * pivot_y) as f32,
+                ],
+            };
+            let matrix = turn.compose(stretched);
+            if matrix
+                .rotation_scale
+                .iter()
+                .flatten()
+                .chain(matrix.translation.iter())
+                .any(|v| !v.is_finite())
+            {
+                return Err(Unsupported("non-finite glyph transform").into());
+            }
+            if matrix == TransformationMatrix::unit() && [a, b, c, d] == [1., 0., 0., 1.] {
+                return self.draw(p, color, baseline, clusters);
+            }
+
+            let sys = p.window.text_system().clone();
+            let ink = p.ink(color);
+            // Validate every cluster before emitting the first glyph.
+            for cluster in clusters.iter().filter(|c| !c.text.is_empty()) {
+                let line = self.shape(cluster.text, &sys)?;
+                if line
+                    .runs
+                    .iter()
+                    .any(|run| run.glyphs.iter().any(|glyph| glyph.is_emoji))
+                {
+                    return Err(Unsupported("transformed colour glyphs").into());
+                }
+            }
+            let device_y = oy + baseline.round();
+            let unit = |v: f64| px((v / scale) as f32);
+            let native = self.native.clone();
+            let device_size = self.device_size;
+            p.masked(|w| {
+                for cluster in clusters.iter().filter(|c| !c.text.is_empty()) {
+                    let cached = self.shape(cluster.text, &sys)?;
+                    let x = ox + cluster.x.round();
+                    // Retain the cached glyph IDs and positions. GPUI owns the
+                    // shaping/decoration cache; the additional shape_line
+                    // obtains the requested decoration colour, not a new font
+                    // renderer. Its layout is replaced by the same cached
+                    // device glyph geometry converted into logical units.
+                    let mut line = sys.shape_line(
+                        cluster.text.to_owned().into(),
+                        px(device_size as f32),
+                        &[TextRun {
+                            font: native.clone(),
+                            len: cluster.text.len(),
+                            color: ink.into(),
+                            ..Default::default()
+                        }],
+                        None,
+                    );
+                    let runs = cached
+                        .runs
+                        .iter()
+                        .map(|run| {
+                            let mut run = run.clone();
+                            run.glyphs = ShapedGlyphs::from_vec(
+                                run.glyphs
+                                    .into_vec()
+                                    .into_iter()
+                                    .map(|mut glyph| {
+                                        glyph.position = point(
+                                            unit((x + f64::from(glyph.position.x)).round() - x),
+                                            unit(
+                                                (device_y + f64::from(glyph.position.y)).round()
+                                                    - device_y,
+                                            ),
+                                        );
+                                        glyph
+                                    })
+                                    .collect(),
+                            );
+                            run
+                        })
+                        .collect();
+                    *line = std::sync::Arc::new(LineLayout {
+                        font_size: unit(device_size),
+                        width: unit(f64::from(cached.width)),
+                        ascent: unit(f64::from(cached.ascent)),
+                        descent: unit(f64::from(cached.descent)),
+                        runs,
+                        len: cached.len,
+                    });
+                    // ShapedLine paints from its line box, not its baseline.
+                    // Invert exactly its (possibly signed) metric formula.
+                    let height = line.ascent.abs() + line.descent.abs();
+                    let ascent = (height - line.ascent - line.descent) / 2. + line.ascent;
+                    line.paint_transformed(
+                        point(unit(x), unit(device_y) - ascent),
+                        height,
+                        TextAlign::Left,
+                        None,
+                        matrix,
+                        w,
+                        cx,
+                    )?;
+                }
+                Ok(())
+            })
+        }
+
         /// Device x/baseline from the painter origin. Glyph colour is not part of the cache key.
         pub fn draw(
             &mut self,

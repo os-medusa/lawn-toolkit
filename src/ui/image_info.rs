@@ -332,6 +332,17 @@ fn read(path: &Path, mime: &str) -> Option<ImageInfo> {
         let (w, h) = super::native_image_codecs::jxl_info(&read_head(f, 64 * 1024)?)?;
         return Some(picture(w, h));
     }
+    // WBMP was not advertised in upstream imageMimeTypes. Keep that list
+    // unchanged; inspect the header only when explicitly named.
+    #[cfg(all(
+        feature = "native-image-codecs",
+        target_os = "linux",
+        target_pointer_width = "64"
+    ))]
+    if mime == "image/vnd.wap.wbmp" {
+        let (w, h) = super::native_image_codecs::wbmp_info(&read_head(f, 12)?)?;
+        return Some(picture(w, h));
+    }
     if mime == "image/gif" {
         return gif(BufReader::new(f));
     }

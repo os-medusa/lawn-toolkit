@@ -164,3 +164,48 @@ fn bounded_history_truncates_redo_on_branch() {
     e.insert("y", false, 0);
     assert!(!e.can_redo());
 }
+
+#[test]
+fn editable_text_public_selection_endpoints_and_revision_match_original() {
+    let mut edit = EditableText::new();
+    assert_eq!(edit.revision(), 0);
+    edit.set_text("a😀e\u{301}".into());
+    assert_eq!(edit.revision(), 1);
+    edit.select(7, 3);
+    // Both supplied offsets fall inside graphemes.
+    assert_eq!((edit.anchor(), edit.cursor()), (5, 1));
+    assert_eq!((edit.selection_start(), edit.selection_end()), (1, 5));
+    assert_eq!(edit.selected_text(), "😀");
+    assert_eq!(edit.revision(), 1);
+    edit.insert("x", false, 0);
+    assert_eq!(edit.text(), "axe\u{301}");
+    assert_eq!(edit.revision(), 2);
+    edit.undo();
+    assert_eq!(edit.text(), "a😀e\u{301}");
+    assert_eq!(edit.revision(), 3);
+    assert_eq!((edit.cursor(), edit.anchor()), (8, 8));
+    edit.redo();
+    assert_eq!(edit.text(), "axe\u{301}");
+    assert_eq!(edit.revision(), 4);
+    edit.set_text(edit.text().to_owned());
+    assert_eq!(edit.revision(), 5);
+    assert!(!edit.can_undo() && !edit.can_redo());
+}
+
+#[test]
+fn search_public_style_options_and_margins() {
+    use lawn_toolkit::ui::color_id::ColorId;
+    let mut s = SearchField::new("Find");
+    assert!(!s.field.frame_visible);
+    assert_eq!(s.field.placeholder, "Find");
+    s.set_icon_metrics(10., 3., 5.);
+    assert_eq!(s.style.hit_margin, 5.);
+    assert_eq!(s.style.text_margins(true), (27., 10.));
+    assert_eq!(s.style.text_margins(false), (27., 27.));
+    s.set_fill(Some(ColorId::TextFieldFocusRing.into()));
+    s.set_glyph_color(Some(ColorId::TextFieldPlaceholder.into()));
+    assert!(s.style.fill.is_some() && s.style.glyph_color.is_some());
+    s.set_fill(None);
+    s.set_glyph_color(None);
+    assert!(s.style.fill.is_none() && s.style.glyph_color.is_none());
+}

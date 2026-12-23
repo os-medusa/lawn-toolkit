@@ -57,3 +57,6 @@ mod path_access_native_test;
 mod scroller_native_test;
 #[path = "view_input_test.rs"]
 mod view_input_test;
+
+#[path = "gpui_search_field_test.rs"]
+mod gpui_search_field_test;

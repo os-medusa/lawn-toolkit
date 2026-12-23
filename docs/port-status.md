@@ -74,7 +74,7 @@ Modules already covered by GPUI/Rust do not need a second implementation. Preser
 | `ui/dialog_window` | Ported native dialogs, button actions and layouts; system compositor blur not directly verified |
 | `ui/drag` | Partial: native GPUI external file paths and ordered MIME model; custom wire MIME not exposed |
 | `ui/drop_down_popup` | Ported native anchored popup/dismissal and original two-sided gap; compositor glass not ported |
-| `ui/editable_text` | Partial: native single-line editing model |
+| `ui/editable_text` | Ported/tested original valid-UTF8 editing model and public selection endpoints; ICU segmentation may differ from SkUnicode |
 | `ui/embedded_files` | Ported/tested byte-exact 41 SVG and 4 SkSL assets; SkSL data not executed by GPUI |
 | `ui/embedded_gpu` | Partial: native external GPU surface and frame host model; no GLES-current-context or DMA-BUF producer/fence replacement; see native capability audit |
 | `ui/embedded_gpu_private` | Partial: Rust native embedded state instead of Skia private structures; producer-specific fences unavailable |
@@ -94,7 +94,7 @@ Modules already covered by GPUI/Rust do not need a second implementation. Preser
 | `ui/geometry` | Ported (logical/device geometry and ARGB/HSV) |
 | `ui/geometry_conversions` | Ported/tested conversions to native GPUI coordinates |
 | `ui/gif_decoder` | Ported/tested frame composition using existing codec |
-| `ui/glyph_run` | Partial: native GPUI shaped glyph geometry; stretch/rotation adapter incomplete |
+| `ui/glyph_run` | Partial: native GPUI shaped glyph geometry, stock outline stretch/rotation via paint_transformed and actual WGPU ink tests; transformed color emoji/other private raster behavior unavailable |
 | `ui/header_backdrop` | Partial: original region/fade/cache/tint model tested; GPUI lacks native backdrop sampler, explicit unsupported result |
 | `ui/header_button` | Ported native view; original glyph and interaction tested |
 | `ui/header_button_group` | Ported native group and geometry |
@@ -102,8 +102,8 @@ Modules already covered by GPUI/Rust do not need a second implementation. Preser
 | `ui/icon_image` | Partial: native provider cache, fill layout and device sprite placement verified at 1×/2×; exact Skia fractional placement unavailable |
 | `ui/icon_loader` | Ported/tested theme lookup, GTK cache validation, size/plate/tint, native asset preload and fallback; unsupported codec differences documented |
 | `ui/image` | Ported/tested ARGB image and PNG roundtrip; stock codecs |
-| `ui/image_decoder` | Partial: original partial-file and image-rs plus optional native HEIF/AVIF/JPEG XL; unsupported WBMP and profile limitations documented |
-| `ui/image_formats` | Partial: native codecs plus optional native HEIF/AVIF/JPEG XL and PNM/TGA/XBM/ICNS helpers; WBMP remains unsupported |
+| `ui/image_decoder` | Partial: original partial-file and image-rs plus optional native HEIF/AVIF/JPEG XL/WBMP; profile and malformed-file differences documented |
+| `ui/image_formats` | Partial: native codecs plus optional native HEIF/AVIF/JPEG XL/WBMP and PNM/TGA/XBM/ICNS helpers; exact raster differences documented |
 | `ui/image_info` | Partial: native bounded JPEG/SVGZ plus optional libheif/libjxl header metadata; remaining codec differences documented |
 | `ui/image_view` | Ported native file asset, status, DPR, four fill modes and LRU replacement; supported codec differences documented |
 | `ui/keys` | Ported/tested GPUI key conversions |
@@ -121,7 +121,7 @@ Modules already covered by GPUI/Rust do not need a second implementation. Preser
 | `ui/painter` | Partial: native path/quad/image/gradient/shadow/clip and transforms; unavailable backdrop read/advanced blend documented |
 | `ui/path` | Partial: original path geometry/native GPUI PathBuilder; Skia boolean PathOps not emulated |
 | `ui/path_private` | Partial: editable kurbo verb round-trip, native transformed paths and original rounded-path recognition; opaque GPUI tessellation cannot reverse to editable verbs |
-| `ui/platform_window` | Partial: native GPUI window/display handles, state and bounds |
+| `ui/platform_window` | Partial: native GPUI window/display handles, state, bounds and original click-through input transparency |
 | `ui/popup_glass` | Partial: original GlassMaterial semantics; no separate material handle for deferred GPUI popup |
 | `ui/progress_bar` | Ported/tested determinate/indeterminate progress and original BusyIndicator through native SVG rotation and frame clock |
 | `ui/raster_image` | Ported/tested native shared RenderImage texture and sizes |
@@ -132,7 +132,7 @@ Modules already covered by GPUI/Rust do not need a second implementation. Preser
 | `ui/scroll_bar` | Ported overlay thumb geometry and interaction |
 | `ui/scroll_view` | Ported native ScrollHandle, original kinetics, elastic overshoot, paging, hitboxes; touchscreen momentum differences documented |
 | `ui/scroller` | Ported/tested original flick, spring, resampling, paging and native wheel/touchpad routing; touchscreen momentum differences documented |
-| `ui/search_field` | Partial: single-line native search and icons |
+| `ui/search_field` | Ported/tested original SearchField API, actual native pill layout and mouse/touch clear; inherited TextField limits apply |
 | `ui/segmented_control` | Ported segmented and TabBar variants |
 | `ui/shortcut_convention` | Ported pure model and optional D-Bus watcher; external keyboard service not yet tested |
 | `ui/sidebar_divider` | Ported native drag and layout |
@@ -147,7 +147,7 @@ Modules already covered by GPUI/Rust do not need a second implementation. Preser
 | `ui/test_input` | Partial: GPUI TestApp native input helpers; raw evdev/compositor injection unavailable |
 | `ui/text_area` | Partial: native multiline, original editing menu, internal and nearest native ancestor ScrollView selection auto-scroll tested; exact Wayland hint differences documented |
 | `ui/text_configuration` | Ported native configuration/locale rules |
-| `ui/text_context` | Partial: native text, Fontconfig, face metrics and original vertical table/hint rules; original raster not identical |
+| `ui/text_context` | Partial: native text, Fontconfig, original vertical table/hint rules and tight native glyph bitmap; original Skia raster not identical |
 | `ui/text_field` | Partial: native single-line UI, original editing menu and actions, hold-selection, IME privacy and hints; exact Wayland configuration remaining |
 | `ui/text_layout` | Partial: GPUI native paragraph, styles, line positions, cursor geometry; no exact Skia glyph pixels |
 | `ui/text_lines` | Partial: line geometry using native GPUI shaping; no Skia-identical rendering |
@@ -161,7 +161,7 @@ Modules already covered by GPUI/Rust do not need a second implementation. Preser
 | `ui/trusted_connection` | Partial: original granted session fd and output-only safety; native custom surface role remains open |
 | `ui/view` | Partial: native child entities, hitboxes, focus, input and stock EntityInputHandler route; original subtree raster capture not emulated |
 | `ui/view_underlay` | Partial: native scoped geometry/clipping; compositor effects not replicated |
-| `ui/window` | Partial: native GPUI toplevel, options, restore, popup/grab and callbacks; compositor-specific roles/backdrop open |
+| `ui/window` | Partial: native GPUI toplevel, options, restore, popup/grab, input transparency and callbacks; compositor-specific roles/backdrop open |
 | `ui/window_backdrop_private` | Partial: exact standard/custom blur parameters sent through optional protocol adapter, not a custom pixel renderer |
 | `ui/window_controls` | Partial: native GPUI window requests plus original CPU bitmap export, edge equations and formats tested; live optical rim and compositor effects remain limited |
 | `ui/window_header` | Partial: native layout/interaction; compositor-specific behavior unverified |
@@ -188,4 +188,4 @@ Modules already covered by GPUI/Rust do not need a second implementation. Preser
 | `wayland/selection` | Partial: GPUI native text clipboard/fresh reads and alias model; arbitrary wire MIME not exposed |
 | `wayland/shell_surface` | Partial: exact configure/ack, placement and hints semantics; no GPUI role reassignment |
 | `wayland/text_input` | Partial: actual GPUI focused IME, surrounding-text privacy and representable hints; Wayland purpose/serial/hints limitations documented |
-| `wayland/wayland_window` | Partial: native GPUI current window/state/role adapters tested; special assigned Wayland roles remain unavailable |
+| `wayland/wayland_window` | Partial: native GPUI window/state/role and click-through input adapters tested; special assigned Wayland roles unavailable |

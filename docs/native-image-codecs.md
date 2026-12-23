@@ -47,3 +47,34 @@ Run `LAWN_REQUIRE_NATIVE_IMAGE_CODECS=1 cargo test --features native-image-codec
 --test model_suite native_image_codecs_test` to require actual native runtime
 tests. Without the environment flag the codec-specific tests skip missing
 runtime libraries, while malformed-file rejection remains tested.
+
+## Legacy WBMP, narrowly delegated
+
+The pinned Cutefish Skia decoder also accepted level-0 Wireless Bitmaps
+(WBMP), although its public `imageMimeTypes` omitted the MIME type.
+The optional native image feature can delegate this one format to the
+installed **ImageMagick 7.1.1-43 Q16** MagickWand ABI
+(`libMagickWand-7.Q16.so.10`, exact audited version). No generic ImageMagick
+format loader, subprocess or file delegates are exposed. No WBMP MIME
+is added to `image_mime_types()`; explicitly asking for
+`image/vnd.wap.wbmp` can inspect dimensions.
+
+The header's type/fixed bits and bounded dimension-field lengths are
+checked first, using the pinned Skia header policy. Its ignored
+fixed-header flag bits 0x20/0x40 are normalized to zero for the stricter
+WBMP native coder. The fixed `MagickSetFormat("WBMP")` and native
+`MagickPingImageBlob` read only that header before pixels; both width and
+height must be positive 16-bit extents and decoded RGBA obeys the existing
+64M-pixel limit. The complete packed-row payload is checked and only that
+bounded prefix is given to the native blob decoder. Output uses the public
+RGBA CharPixel export. Truncated pixel data is rejected rather than
+inventing the Skia incomplete-image fill behavior. System image resource
+policies remain intact; no global policy/limit is changed. A missing or
+different version of MagickWand simply leaves this decoder unavailable.
+
+ABI/dispatch verified against ImageMagick's public
+[Wand image API](https://github.com/ImageMagick/ImageMagick/blob/7.1.1-43/MagickWand/magick-image.h),
+[blob dispatch](https://github.com/ImageMagick/ImageMagick/blob/7.1.1-43/MagickCore/blob.c),
+and [WBMP reader](https://github.com/ImageMagick/ImageMagick/blob/7.1.1-43/coders/wbmp.c).
+The system library is not bundled; it remains under the
+[ImageMagick license](https://imagemagick.org/script/license.php).

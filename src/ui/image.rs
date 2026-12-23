@@ -155,6 +155,17 @@ impl Image {
             };
             return (!raw.is_null()).then(|| raw.into_image());
         }
+        #[cfg(all(
+            feature = "native-image-codecs",
+            target_os = "linux",
+            target_pointer_width = "64"
+        ))]
+        if format.is_none() {
+            use std::io::Seek;
+            let mut reader = reader.into_inner();
+            reader.rewind().ok()?;
+            return super::native_image_codecs::decode_wbmp_reader(reader);
+        }
         let mut decoder = reader.into_decoder().ok()?;
         let (w, h) = decoder.dimensions();
         if w == 0

@@ -110,3 +110,8 @@ required-features = ["gallery-capture"]
 [[example]]
 name = "native_blur_panel"
 required-features = ["gallery"]
+
+[[test]]
+name = "gpui_glyph_transform"
+path = "tests/gpui_glyph_transform.rs"
+required-features = ["gallery-capture"]

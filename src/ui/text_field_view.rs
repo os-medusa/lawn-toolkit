@@ -190,6 +190,15 @@ impl TextFieldView {
             self.changed(true, window, cx);
         }
     }
+    fn clear_search(&mut self, e: &ClickEvent, w: &mut Window, cx: &mut Context<Self>) {
+        // The original ClearButton receives the matching release after a
+        // press in its hit rect. GPUI owns that click pair.
+        if self.field.enabled && !matches!(e, ClickEvent::Mouse(m) if m.down.button != m.up.button)
+        {
+            self.set_text("", w, cx);
+        }
+        cx.stop_propagation();
+    }
     fn changed(&mut self, text: bool, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(area) = &self.area {
             area.reveal.set(true);
@@ -422,6 +431,26 @@ impl TextFieldView {
                     .surface_bounds()
                     .is_some_and(|b| b.contains(&e.start_position))
             }) {
+                return;
+            }
+            // The clear icon is a pointer-accepting child in Cutefish,
+            // with Automatic touch behavior. A hold there triggers its
+            // right click, not TextField's SelectText gesture.
+            if self.field.enabled
+                && !self.field.text().is_empty()
+                && self.search_style.as_ref().is_some_and(|style| {
+                    style
+                        .clear_button_rect(bounds.size.width.into(), bounds.size.height.into())
+                        .contains(super::geometry::PointF {
+                            x: (e.start_position.x - bounds.left()).into(),
+                            y: (e.start_position.y - bounds.top()).into(),
+                        })
+                })
+            {
+                self.focus.focus(w, cx);
+                self.set_text("", w, cx);
+                w.prevent_default();
+                cx.stop_propagation();
                 return;
             }
             if !self.field.enabled
@@ -795,15 +824,18 @@ impl Render for TextFieldView {
             || hs(theme.alternate_background),
             |s| ink(&s.fill, theme.second_background, provider),
         );
-        let glyph = search.map(|s| ink(&s.glyph_color, theme.text, provider));
+        let glyph = search.map(|s| {
+            if f.enabled {
+                ink(&s.glyph_color, theme.text, provider)
+            } else {
+                hs(theme.disabled_text)
+            }
+        });
         let focused = self.selection_focused(window);
         let border = if focused { hs(theme.highlight) } else { bg };
         let frame = search.is_some() || f.frame_visible;
-        let radius = if search.is_some() {
-            17.5
-        } else {
-            theme.small_radius as f32
-        };
+        let radius = theme.small_radius as f32;
+        let ring_width = SearchFieldStyle::FOCUS_RING;
         let ring = hs(provider.get(ColorId::TextFieldFocusRing));
         let opacity = if !f.enabled && f.fades_when_disabled {
             0.5
@@ -938,11 +970,12 @@ impl Render for TextFieldView {
                 el = el.child(
                     div()
                         .absolute()
-                        .top(px(-2.))
-                        .bottom(px(-2.))
-                        .left(px(-2.))
-                        .right(px(-2.))
-                        .rounded(px(radius + 2.))
+                        .top(px(-ring_width))
+                        .bottom(px(-ring_width))
+                        .left(px(-ring_width))
+                        .right(px(-ring_width))
+                        .when(search.is_some(), |d| d.rounded_full())
+                        .when(search.is_none(), |d| d.rounded(px(radius + ring_width)))
                         .border_2()
                         .border_color(ring),
                 );
@@ -951,7 +984,8 @@ impl Render for TextFieldView {
                 div()
                     .absolute()
                     .inset_0()
-                    .rounded(px(radius))
+                    .when(search.is_some(), |d| d.rounded_full())
+                    .when(search.is_none(), |d| d.rounded(px(radius)))
                     .border_1()
                     .border_color(border)
                     .bg(bg),
@@ -1047,38 +1081,55 @@ impl Render for TextFieldView {
         if let Some(s) = search {
             let glyph_size = px(SearchFieldStyle::GLYPH_SIZE);
             let tint = glyph.unwrap();
+            // SearchField::layout centers the glyphs in the *current*
+            // field bounds, not in its preferred (35px) height.
             el = el.child(
-                svg()
-                    .data(include_bytes!("../../assets/textinput/search.svg"))
+                div()
                     .absolute()
                     .left(px(s.inset))
-                    .top(px((35. - 14.) / 2.))
-                    .size(glyph_size)
-                    .text_color(tint),
+                    .top_0()
+                    .bottom_0()
+                    .flex()
+                    .items_center()
+                    .child(
+                        svg()
+                            .data(include_bytes!("../../assets/textinput/search.svg"))
+                            .size(glyph_size)
+                            .text_color(tint),
+                    ),
             );
             if !f.text().is_empty() {
                 el = el.child(
                     div()
-                        .id("clear")
                         .absolute()
                         .right(px(s.inset - s.hit_margin))
-                        .top(px((35. - 14.) / 2. - s.hit_margin))
-                        .size(px(14. + 2. * s.hit_margin))
+                        .top_0()
+                        .bottom_0()
                         .flex()
                         .items_center()
-                        .justify_center()
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(cx.listener(|this, _, w, cx| {
-                            if this.field.enabled {
-                                this.set_text("", w, cx);
-                            }
-                            cx.stop_propagation();
-                        }))
                         .child(
-                            svg()
-                                .data(include_bytes!("../../assets/textinput/clear.svg"))
-                                .size(glyph_size)
-                                .text_color(tint),
+                            div()
+                                .id("clear")
+                                .size(glyph_size + px(2. * s.hit_margin))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .on_any_mouse_down(cx.listener(|this, _, w, cx| {
+                                    // Window::handlePointerButton focuses the
+                                    // owning field without moving its caret.
+                                    if this.field.enabled {
+                                        this.focus.focus(w, cx);
+                                    }
+                                    cx.stop_propagation();
+                                }))
+                                .on_click(cx.listener(Self::clear_search))
+                                .on_aux_click(cx.listener(Self::clear_search))
+                                .child(
+                                    svg()
+                                        .data(include_bytes!("../../assets/textinput/clear.svg"))
+                                        .size(glyph_size)
+                                        .text_color(tint),
+                                ),
                         ),
                 );
             }
