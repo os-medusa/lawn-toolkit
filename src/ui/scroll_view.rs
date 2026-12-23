@@ -1,9 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
 // SPDX-License-Identifier: BSD-3-Clause
 //! A GPUI Fast viewport with Cutefish overlay scroll bars. Layout, clipping,
-//! scroll offsets and wheel/touchpad dispatch belong to GPUI's ScrollHandle.
-//! Cutefish Scroller's elastic stretch, kinetic resampling and page snapping
-//! have no matching native GPUI policy and are deliberately not exposed.
+//! scroll offsets and wheel/touchpad dispatch use GPUI. Pointer gestures use
+//! Cutefish Scroller's original frame-sampled motion; GPUI supplies touchscreen momentum.
 
 use super::geometry::{PointF, RectF, SizeF};
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -36,6 +35,7 @@ mod native {
         color_id::ColorId,
         color_provider::ColorProvider,
         scroll_bar::{Orientation, ScrollBar},
+        scroller_native::{ElasticContent, Motion, dispatch},
         theme::Theme,
     };
     use gpui::{
@@ -62,6 +62,7 @@ mod native {
     /// your GPUI application; provide the content subtree to `element` on render.
     pub struct ScrollView {
         handle: ScrollHandle,
+        motion: Rc<RefCell<Motion>>,
         vertical: bool,
         horizontal: bool,
         vertical_bar: Rc<RefCell<NativeBar>>,
@@ -82,6 +83,7 @@ mod native {
         pub fn new() -> Self {
             Self {
                 handle: ScrollHandle::new(),
+                motion: Motion::new(),
                 horizontal: false,
                 vertical: true,
                 vertical_bar: NativeBar::new(Orientation::Vertical),
@@ -97,6 +99,16 @@ mod native {
         /// A clone shares GPUI's actual scroll state (offsets have negative sign).
         pub fn scroll_handle(&self) -> ScrollHandle {
             self.handle.clone()
+        }
+        pub fn set_elastic(&self, elastic: bool) {
+            self.motion.borrow_mut().model.set_elastic(elastic);
+        }
+        pub fn set_paged(&self, paged: bool) {
+            self.motion.borrow_mut().model.set_paged(paged);
+        }
+        pub fn moving(&self) -> bool {
+            let m = self.motion.borrow();
+            m.model.is_active() && m.model.is_scrolling()
         }
         pub fn set_scroll_directions(&mut self, horizontal: bool, vertical: bool) {
             self.horizontal = horizontal;
@@ -127,11 +139,7 @@ mod native {
             self.horizontal_bar.borrow_mut().bar.set_dark_mode(dark);
         }
         pub fn scroll_position(&self) -> PointF {
-            let offset = self.handle.offset();
-            PointF {
-                x: -f64::from(offset.x),
-                y: -f64::from(offset.y),
-            }
+            self.motion.borrow().position(&self.handle)
         }
         pub fn content_size(&self) -> SizeF {
             // max_offset is zero for content smaller than the viewport. The
@@ -157,7 +165,7 @@ mod native {
             } else {
                 0.
             };
-            self.handle.set_offset(point(px(-x as f32), px(-y as f32)));
+            self.motion.borrow_mut().jump(&self.handle, PointF { x, y });
             // A programmatic jump is not a moving gesture.
             let viewport = self.handle.bounds().size;
             self.vertical_bar.borrow_mut().bar.set_range(
@@ -197,6 +205,16 @@ mod native {
                 .borrow_mut()
                 .bar
                 .set_padding(bottom, bottom);
+            let directions = (self.horizontal, self.vertical);
+            let motion = self.motion.clone();
+            let handle = self.handle.clone();
+            let content = div()
+                .flex_none()
+                .when(!self.horizontal, |el| el.w_full())
+                .when(!self.vertical, |el| el.h_full())
+                .child(content);
+            // Hidden overflow leaves GPUI in charge of clipping and offsets but
+            // does not install a second native wheel policy on this viewport.
             let viewport = div()
                 .id(id)
                 .size_full()
@@ -204,23 +222,34 @@ mod native {
                 .flex_col()
                 .when(self.horizontal, |el| el.flex_row().items_start())
                 .overflow_hidden()
-                .when(self.vertical, |el| el.overflow_y_scroll())
-                .when(self.horizontal, |el| el.overflow_x_scroll())
                 .track_scroll(&self.handle)
-                .child(
-                    div()
-                        .flex_none()
-                        .when(!self.horizontal, |el| el.w_full())
-                        .when(!self.vertical, |el| el.h_full())
-                        .child(content),
-                );
+                .on_scroll(move |ev, w, cx| {
+                    if dispatch(&motion, ev, &handle, directions, w, cx) {
+                        cx.stop_propagation();
+                    }
+                })
+                .child(ElasticContent {
+                    child: content.into_any_element(),
+                    motion: self.motion.clone(),
+                    handle: self.handle.clone(),
+                    directions,
+                });
             let add_bars = |mut outer: Div| {
                 if self.vertical && self.vertical_policy != BarPolicy::AlwaysOff {
-                    outer = outer.child(overlay(&self.handle, &self.vertical_bar, self.bars_below));
+                    outer = outer.child(overlay(
+                        &self.handle,
+                        &self.vertical_bar,
+                        &self.motion,
+                        self.bars_below,
+                    ));
                 }
                 if self.horizontal {
-                    outer =
-                        outer.child(overlay(&self.handle, &self.horizontal_bar, self.bars_below));
+                    outer = outer.child(overlay(
+                        &self.handle,
+                        &self.horizontal_bar,
+                        &self.motion,
+                        self.bars_below,
+                    ));
                 }
                 outer
             };
@@ -257,9 +286,11 @@ mod native {
     fn overlay(
         handle: &ScrollHandle,
         bar: &Rc<RefCell<NativeBar>>,
+        motion: &Rc<RefCell<Motion>>,
         below: bool,
     ) -> impl IntoElement + use<> {
         let orientation = bar.borrow().bar.orientation();
+        let motion = motion.clone();
         let handle = handle.clone();
         let bar = bar.clone();
         let for_hit = handle.clone();
@@ -275,10 +306,10 @@ mod native {
             move |bounds, hit, window, cx| {
                 let viewport = handle.bounds().size;
                 let max = handle.max_offset();
-                let offset = handle.offset();
+                let offset = motion.borrow().position(&handle);
                 let viewport = f64::from(axis(orientation, viewport.width, viewport.height));
                 let content = viewport + f64::from(axis(orientation, max.x, max.y));
-                let position = -f64::from(axis(orientation, offset.x, offset.y));
+                let position = axis(orientation, offset.x, offset.y);
                 let length = f64::from(axis(orientation, bounds.size.width, bounds.size.height));
                 let now = cx.background_executor().now();
                 let owner = window.current_view();
@@ -287,7 +318,9 @@ mod native {
                     let mut state = bar.borrow_mut();
                     let changed = position != state.bar.position();
                     state.bar.set_range(viewport, content, position);
-                    state.bar.set_moving(changed);
+                    state
+                        .bar
+                        .set_moving(changed || motion.borrow().model.is_scrolling());
                     if let Some(ref hit) = hit {
                         // Keep receiving drags beyond this strip. Hover itself is
                         // geometrical; a captured pointer outside is not a hover.

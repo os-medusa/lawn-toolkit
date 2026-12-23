@@ -77,6 +77,47 @@ impl TextFieldView {
             _blur: on_blur,
         }
     }
+    pub fn set_input_purpose(
+        &mut self,
+        purpose: super::event::TextPurpose,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.field.input_purpose = purpose;
+        w.notify_text_input_changed(&self.focus);
+        cx.notify();
+    }
+    pub fn set_input_hints(&mut self, hints: u32, w: &mut Window, cx: &mut Context<Self>) {
+        self.field.input_hints = hints;
+        w.notify_text_input_changed(&self.focus);
+        cx.notify();
+    }
+    /// Uses the latest native shaped-line bounds (there is no separate paragraph engine).
+    pub fn text_input_state(&self) -> Option<super::event::TextInputState> {
+        if let Some(area) = &self.area {
+            let caret = self.field.display_caret();
+            let rect = area
+                .bounds_for_range(caret..caret)
+                .map(Into::into)
+                .unwrap_or_default();
+            return self.field.text_input_state(rect);
+        }
+        let layout = self.layout.borrow();
+        let rect = layout.as_ref().map_or_else(Default::default, |l| {
+            let x = if l.placeholder {
+                px(0.)
+            } else {
+                l.line.x_for_index(self.field.display_caret())
+            };
+            super::geometry::RectF {
+                x: (l.origin.x + x).into(),
+                y: l.origin.y.into(),
+                width: 1.,
+                height: l.height.into(),
+            }
+        });
+        self.field.text_input_state(rect)
+    }
     pub fn search(search: SearchField, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut v = Self::new(search.field, window, cx);
         v.search_style = Some(search.style);
@@ -276,7 +317,7 @@ impl TextFieldView {
         } else if !self.navigation(key, m, w, cx) {
             // Normal input is delivered once, via ElementInputHandler. Obscured
             // fields receive raw printable keys, never surrounding-text requests.
-            if self.field.echo_mode() == EchoMode::Password
+            if self.field.private_input()
                 && !m.control
                 && !m.platform
                 && !m.alt
@@ -678,6 +719,20 @@ impl Render for TextFieldView {
     }
 }
 impl EntityInputHandler for TextFieldView {
+    fn text_input_configuration(
+        &mut self,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> TextInputConfiguration {
+        if !self.field.accepts_ime() {
+            return Default::default();
+        }
+        super::text_input_bridge::NativeTextHints::from_upstream(
+            self.field.input_purpose,
+            self.field.input_hints,
+        )
+        .configuration
+    }
     fn accepts_text_input(&self, _: &mut Window, _: &mut Context<Self>) -> bool {
         self.field.accepts_ime()
     }

@@ -2,8 +2,12 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! ProgressBar from Cutefish Toolkit's ui/progress_bar.{h,cpp}.
 //! The native GPUI animation follows the app’s reduced-motion preference.
-//! BusyIndicator, the separate icon-based widget in that file, is not part of this port.
-use super::geometry::{RectF, SizeF};
+//! BusyIndicator uses the bundled refresh glyph and GPUI’s SVG rotation.
+use super::{
+    animation::{Animation as ToolkitAnimation, Easing},
+    geometry::{RectF, SizeF},
+};
+use std::time::Duration;
 
 #[derive(Default)]
 pub struct ProgressBar {
@@ -62,6 +66,98 @@ impl ProgressBar {
     }
 }
 
+/// The refresh glyph turning once per duration, as in Cutefish BusyIndicator.
+pub struct BusyIndicator {
+    running: bool,
+    visible: bool,
+    angle: f64,
+    duration: Duration,
+    color: Option<super::geometry::Color>,
+    animation: Option<ToolkitAnimation>,
+}
+impl Default for BusyIndicator {
+    fn default() -> Self {
+        Self {
+            running: true,
+            visible: true,
+            angle: 0.,
+            duration: Duration::from_millis(1000),
+            color: None,
+            animation: None,
+        }
+    }
+}
+impl BusyIndicator {
+    pub fn new() -> Self {
+        Self::default()
+    }
+    pub fn set_running(&mut self, running: bool) {
+        self.running = running;
+        if let Some(animation) = &mut self.animation {
+            if running && self.visible {
+                animation.start();
+            } else {
+                animation.stop();
+            }
+        }
+    }
+    pub fn is_running(&self) -> bool {
+        self.running
+    }
+    pub fn set_duration(&mut self, duration: Duration) {
+        self.duration = duration;
+        if let Some(animation) = &mut self.animation {
+            animation.duration = duration;
+        }
+    }
+    pub fn set_color(&mut self, color: Option<super::geometry::Color>) {
+        self.color = color;
+    }
+    pub fn color(&self) -> Option<super::geometry::Color> {
+        self.color
+    }
+    pub fn angle(&self) -> f64 {
+        self.angle
+    }
+    pub fn size_hint(&self) -> SizeF {
+        SizeF {
+            width: 22.,
+            height: 22.,
+        }
+    }
+    // Explicit visibility for owners which retain this entity while hidden.
+    pub fn set_visible(&mut self, visible: bool) {
+        self.visible = visible;
+        if !visible && let Some(animation) = &mut self.animation {
+            animation.stop();
+        }
+    }
+    fn animation(&mut self) -> Option<&mut ToolkitAnimation> {
+        if !self.running || !self.visible {
+            return None;
+        }
+        let animation = self.animation.get_or_insert_with(|| {
+            let mut a = ToolkitAnimation::new();
+            a.duration = self.duration;
+            a.easing = Easing::Linear;
+            a.loops = ToolkitAnimation::INFINITE;
+            a
+        });
+        if !animation.is_running() {
+            animation.start();
+        }
+        Some(animation)
+    }
+    /// Frame time in nanoseconds from a monotonic clock, for deterministic
+    /// source-behavior tests and non-GPUI hosts.
+    pub fn tick(&mut self, time_ns: u64) -> Option<f64> {
+        if let Some(value) = self.animation()?.tick(time_ns) {
+            self.angle = value * 360.;
+        }
+        Some(self.angle)
+    }
+}
+
 #[cfg(feature = "gpui-fast")]
 mod native {
     use super::*;
@@ -70,7 +166,6 @@ mod native {
         Animation, AnimationExt, App, Bounds, Context, Rgba, Window, bounce, canvas, fill, point,
         prelude::*, px, size,
     };
-    use std::time::Duration;
 
     #[derive(gpui::IntoElement)]
     struct Track {
@@ -148,6 +243,36 @@ mod native {
                     .into_any_element()
             } else {
                 track.into_any_element()
+            }
+        }
+    }
+    impl Render for BusyIndicator {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            use gpui::{Transformation, div, radians, svg};
+            let hint = self.size_hint();
+            let root = div().w(px(hint.width as f32)).h(px(hint.height as f32));
+            if !self.running || !self.visible {
+                return root.into_any_element();
+            }
+            if !cx.reduce_motion() {
+                if let Some(value) = self.animation().and_then(|a| a.frame(window, cx)) {
+                    self.angle = value * 360.;
+                }
+            }
+            let color: Rgba = self.color.unwrap_or(Theme::current(cx).text).into();
+            let glyph = super::super::icon::with_glyph_data("refresh", hint.width, |bytes| {
+                svg()
+                    .size_full()
+                    .data(bytes)
+                    .text_color(color)
+                    .with_transformation(Transformation::rotate(radians(
+                        self.angle.to_radians() as f32
+                    )))
+            });
+            if let Some(glyph) = glyph {
+                root.child(glyph).into_any_element()
+            } else {
+                root.into_any_element()
             }
         }
     }

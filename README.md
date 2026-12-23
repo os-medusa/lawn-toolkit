@@ -6,7 +6,7 @@ The UI toolkit for Lawn, the desktop shell of Medusa OS. A Rust port of
 
 ## Port status
 
-Foundation, core Linux utilities and the first advanced controls are ported. This is not yet a complete replacement for Cutefish Toolkit.
+Foundation, Linux utilities, application widgets, native text, images, painting, scrolling and Wayland protocol adapters are implemented. This is not yet a complete drop-in replacement for Cutefish Toolkit.
 The port follows upstream file boundaries, names (in Rust style) and behavior.
 Reference revision: [b7f50cfaec9c6a78c5591e34afbeadcead5c2765](https://github.com/cutefishos/cutefish-toolkit/tree/b7f50cfaec9c6a78c5591e34afbeadcead5c2765).
 
@@ -18,31 +18,40 @@ Reference revision: [b7f50cfaec9c6a78c5591e34afbeadcead5c2765](https://github.co
 | ui/toolkit_colors | All 75 recipes, unchanged |
 | ui/button, label | Native GPUI views; text shaping is GPUI rather than Skia (see module notes) |
 | ui/toggle_control, check_box, switch | Checkbox, radio button/group and switch; native events, original check icon |
-| ui/slider, progress_bar | Native views, original range/snap and progress animation logic |
+| ui/slider, progress_bar | Native views, original range/snap, progress and BusyIndicator animation logic |
 | ui/segmented_control | Native segmented and Tabs variants |
 | ui/window_tab_bar | Native document tabs, rename, close, reorder, and overflow; actual transfer between windows remains application-owned |
 | ui/editable_text, text_field, search_field, text_area | Native single- and multiline editing, IME and wrapping; context menu, compositor hints and outside autoscroll remain open |
-| ui/scroll_bar, scroll_view | Native ScrollHandle with original overlay scrollbar geometry/behavior; no custom elasticity/kinetics |
+| ui/scroll_bar, scroll_view | Native ScrollHandle and original overlay geometry, scroller kinetics, elasticity and page settling; documented touchscreen differences |
 | ui/header_button, header_button_group, navigation_buttons, round_image_button, sidebar_divider, window_controls, window_header | Native controls, original SVGs, and GPUI window requests |
-| ui/menu, combo_box, row_combo_box, drop_down_popup | Native menus, selections, dropdowns and editable completion; shaped compositor glass and arrow still open |
+| ui/menu, combo_box, row_combo_box, drop_down_popup | Native menus, selections, dropdowns and editable completion; native arrow path; compositor glass remains limited |
 | ui/image, image_info, image_view, animated_image, zoomable_image_view, icon | Native images, animation, zoom and theme lookup; see [images.md](docs/images.md) for codec and rendering limitations |
 | ui/list_view, cell_layout | Native virtualized lists and cell layouts |
 | base | Core desktop utilities, Linux processes/event loop/inotify, settings, MIME registry, locale and gettext; see [base-port.md](docs/base-port.md) and [system-port.md](docs/system-port.md) |
 | ui/animation, layout, path, rounded/bubble shapes | Native GPUI math/geometry and animation; stock rendering, documented Skia differences |
 | ui/dialog_window, about_dialog, toast, file_chooser | Native GPUI dialogs and optional Linux portal; see [dialogs.md](docs/dialogs.md) |
-| Other views and controls, shell surfaces and compositor protocols | Open in [full source inventory](docs/port-status.md) |
-| Font reload, settings and cross-thread icon theme access | Not ported yet |
+| ui/painter, canvas_2d, bitmap, raster_image, retained_bitmap | Native GPUI scene and dynamic texture adapters; existing CPU bitmap library; see [painting](docs/painting.md), [raster](docs/raster.md) and [retained bitmap](docs/retained-bitmap.md) |
+| ui/application, window, clipboard, drag, file_drop_area | Native GPUI lifecycle and input, plus state persistence; see [platform](docs/platform.md) |
+| ui/view, keys, event, touch, test_driver, test_input | Native entities and test input routing; see [view/events](docs/view-events-tests.md) |
+| ui/font_file, font_fallback, text_context, text_layout | Native Fontconfig/GPUI font and layout support; see [native fonts](docs/native-fonts-and-text-layout.md) |
+| Internal platform/renderer and compositor protocol modules | Native GPUI/WGPU and optional protocol adapters; see [full source inventory](docs/port-status.md) and [capability audit](docs/native_capability_audit.md) |
 
 GPUI's window and rendering APIs will replace the old Skia/Wayland rendering
 internals wherever equivalent capabilities already exist. No new blur engine
-or custom compositor effect is included.
+or custom compositor effect is included. Optional Wayland extensions use shipped protocol descriptions, without changing stock GPUI native surface roles.
+
+## Native demo
+
+Run the [Lawn Toolkit gallery](docs/gallery.md) on Linux or capture both themes using GPUI’s native WGPU headless renderer. No desktop compositor blur is claimed by the captures.
 
 ## Tests
 
 ```sh
 cargo test --no-default-features
 cargo test
-cargo test --features gpui-test-support
+cargo test --features gpui-test-support -- --test-threads=1
+# Linux-only optional D-Bus peer tests and Wayland protocol tests
+cargo test --features gpui-test-support,dbus-test-support,wayland-extensions -- --test-threads=1
 ```
 
 The original C++ color calculations and provider produced the 150 ARGB values

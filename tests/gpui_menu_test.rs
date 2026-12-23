@@ -215,3 +215,188 @@ fn dropdown_content_keeps_identity_and_gets_escape_before_popup() {
     window.simulate_keystroke("escape");
     assert!(!window.read(|m, _| m.is_open()));
 }
+
+#[test]
+fn bubble_arrow_grows_only_its_side_and_uses_original_target_after_clamp() {
+    use lawn_toolkit::ui::{bubble_shape::Edge, geometry::PointF};
+    let mut app = setup();
+    let mut win = app.open_window_with_options(frame(), |w, cx| {
+        let mut m = Menu::new();
+        m.add_item("Open", || {}, "");
+        m.set_available_geometry(Some(Bounds::new(p(0., 0.), size(px(400.), px(300.)))));
+        m.set_arrow(Edge::Bottom, PointF { x: 300., y: 260. });
+        let small = m.implicit_size(w, cx);
+        m.set_arrow_size(14., 8.);
+        let large = m.implicit_size(w, cx);
+        assert_eq!(large.width, small.width);
+        assert_eq!(large.height, small.height + px(2.));
+        m.set_continuous_corners(true);
+        m.popup_at(p(390., 290.), w, cx);
+        m
+    });
+    win.draw();
+    let (bounds, shape) =
+        win.read(|m, cx| (m.surface_bounds().unwrap(), m.surface_shape(cx).unwrap()));
+    assert_eq!(bounds.right(), px(393.));
+    assert_eq!(bounds.bottom(), px(293.));
+    assert!((f64::from(bounds.origin.x) + shape.arrow_position - 300.).abs() < 0.01);
+    assert_eq!(shape.body_rect().height, shape.height - 8.);
+    assert!(shape.arrow_visible());
+    assert!(shape.path().contains(PointF {
+        x: shape.arrow_position,
+        y: shape.height - 2.
+    }));
+    assert!(!shape.path().contains(PointF {
+        x: 2.,
+        y: shape.height - 1.
+    }));
+    win.simulate_mouse_down(p(430., 15.), MouseButton::Left);
+    assert!(!win.read(|m, _| m.is_open()));
+}
+
+#[test]
+fn retained_popup_rounds_anchor_and_content_and_keeps_the_gap_when_flipped() {
+    let mut app = setup();
+    let mut win = app.open_window_with_options(frame(), |w, cx| {
+        let mut popup = DropDownPopup::new();
+        popup.set_measure(Some(Rc::new(|_, _| size(px(251.4), px(126.3)))));
+        popup.popup_for(
+            Bounds::new(p(9.6, 391.6), size(px(50.2), px(20.2))),
+            3.,
+            w,
+            cx,
+        );
+        popup
+    });
+    win.draw();
+    let b = win.read(|v, _| v.surface_bounds().unwrap());
+    assert_eq!(b.size, size(px(252.), px(127.)));
+    // A beyond-window host may have room below even if the parent does not:
+    // above uses y-3; below uses y+ceil(h)+3. Both use the same integer anchor.
+    assert_eq!(b.left(), px(10.));
+    assert!(b.bottom() == px(389.) || b.top() == px(416.), "{b:?}");
+    win.simulate_mouse_down(p(470., 130.), MouseButton::Left);
+    assert!(!win.read(|v, _| v.is_open()));
+}
+
+#[test]
+fn desktop_touch_edge_scroll_waits_steps_and_stops_on_cancel() {
+    use gpui::{LongPressEvent, TouchPhase};
+    let mut app = setup();
+    let mut win = app.open_window_with_options(frame(), |w, cx| {
+        let mut m = Menu::new();
+        for i in 0..40 {
+            m.add_item(format!("Row {i}"), || {}, "");
+        }
+        m.set_available_geometry(Some(Bounds::new(p(0., 0.), size(px(512.), px(180.)))));
+        m.popup(p(30., 30.), w, cx);
+        m
+    });
+    win.draw();
+    let b = win.read(|v, _| v.surface_bounds().unwrap());
+    let contact = point(b.left() + px(30.), b.bottom() - px(8.));
+    let gesture = |phase| LongPressEvent {
+        phase,
+        start_position: contact,
+        position: contact,
+    };
+    win.simulate_event(gesture(TouchPhase::Moved));
+    app.advance_clock(std::time::Duration::from_millis(219));
+    assert_eq!(win.read(|v, _| v.scroll_position().y), 0.);
+    app.advance_clock(std::time::Duration::from_millis(1));
+    // 26px rows: one quarter of a row each tick.
+    assert_eq!(win.read(|v, _| v.scroll_position().y), 6.5);
+    app.advance_clock(std::time::Duration::from_millis(45));
+    assert_eq!(win.read(|v, _| v.scroll_position().y), 13.);
+    win.simulate_event(gesture(TouchPhase::Cancelled));
+    app.advance_clock(std::time::Duration::from_millis(500));
+    assert_eq!(win.read(|v, _| v.scroll_position().y), 13.);
+}
+
+#[test]
+fn native_touch_hold_slides_to_a_row_and_release_chooses_it() {
+    use gpui::{Entity, LongPressEvent, TouchEvent, TouchId, TouchPhase, canvas};
+    struct HoldSource {
+        menu: Entity<Menu>,
+    }
+    impl Render for HoldSource {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let menu = self.menu.clone();
+            div()
+                .size_full()
+                .child(
+                    canvas(
+                        |bounds, _, _| bounds,
+                        move |_, bounds, w, _| {
+                            w.on_mouse_event(move |e: &LongPressEvent, phase, w, cx| {
+                                if phase.bubble()
+                                    && e.phase == TouchPhase::Started
+                                    && bounds.contains(&e.start_position)
+                                {
+                                    menu.update(cx, |m, cx| {
+                                        if m.popup_from_long_press(e, w, cx) {
+                                            cx.stop_propagation();
+                                        }
+                                    });
+                                }
+                            });
+                        },
+                    )
+                    .size_full(),
+                )
+                .child(self.menu.clone())
+        }
+    }
+    let mut app = setup();
+    let chosen = Rc::new(Cell::new(0));
+    let count = chosen.clone();
+    let mut win = app.open_window_with_options(frame(), move |_, cx| {
+        let menu = cx.new(|_| {
+            let mut m = Menu::new();
+            m.add_item("First", || {}, "");
+            m.add_item("Second", move || count.set(count.get() + 1), "");
+            m
+        });
+        HoldSource { menu }
+    });
+    let send = |id, phase, position| TouchEvent {
+        id: TouchId(id),
+        phase,
+        position,
+        ..Default::default()
+    };
+    win.draw();
+    win.simulate_event(send(1, TouchPhase::Started, p(60., 100.)));
+    app.advance_clock(std::time::Duration::from_millis(700));
+    app.run_until_parked();
+    win.draw();
+    assert!(
+        win.read(|host, cx| host.menu.read(cx).is_open()),
+        "GPUI did not deliver held gesture"
+    );
+    let bounds = win.read(|host, cx| host.menu.read(cx).surface_bounds().unwrap());
+    let second = point(bounds.left() + px(30.), bounds.top() + px(5. + 26. + 13.));
+    win.simulate_event(send(1, TouchPhase::Moved, second));
+    win.draw();
+    assert_eq!(
+        win.read(|host, cx| host.menu.read(cx).current_item()),
+        Some(1)
+    );
+    assert_eq!(chosen.get(), 0);
+    win.simulate_event(send(1, TouchPhase::Ended, second));
+    win.draw();
+    assert_eq!(chosen.get(), 1);
+    assert!(!win.read(|host, cx| host.menu.read(cx).is_open()));
+
+    // Cancellation of a second native gesture must not choose a row.
+    win.simulate_event(send(2, TouchPhase::Started, p(60., 100.)));
+    app.advance_clock(std::time::Duration::from_millis(700));
+    app.run_until_parked();
+    win.draw();
+    assert!(win.read(|host, cx| host.menu.read(cx).is_open()));
+    win.simulate_event(send(2, TouchPhase::Moved, second));
+    win.draw();
+    win.simulate_event(send(2, TouchPhase::Cancelled, second));
+    win.draw();
+    assert_eq!(chosen.get(), 1);
+}

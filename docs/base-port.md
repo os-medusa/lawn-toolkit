@@ -22,7 +22,7 @@ Port baseline: cutefishos/toolkit at `b7f50cfaec9c6a78c5591e34afbeadcead5c2765`.
 Run the base suites without a window system:
 
 ```sh
-cargo test --locked --no-default-features --test base_geometry_test --test base_helpers_test --test base_documents_test --test base_desktop_entry_test
+cargo test --locked --no-default-features --test model_suite base_
 ```
 
 The suites exercise canonical regions against a separate pixel mask, matrix order/inversion, optional behavior, string and checksum vectors, reentrant subscriptions, CLI help/error output, ordered JSON with extreme numbers and deep nesting, binary/XML metadata, real symlinks/permissions, EPIPE, executable lookup and localized desktop entries. For the separate system and application-discovery suites and remaining host limits, see [Linux system ports](system-port.md).

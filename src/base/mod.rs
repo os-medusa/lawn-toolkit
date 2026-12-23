@@ -45,3 +45,7 @@ pub mod dbus;
 #[cfg(feature = "dbus")]
 pub mod dbus_types;
 pub mod mime_apps;
+
+pub(crate) mod session_catalogs;
+#[cfg(feature = "dbus")]
+pub mod session_language_bus;

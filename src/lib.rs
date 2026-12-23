@@ -2,3 +2,6 @@
 pub mod ui;
 
 pub mod base;
+
+#[cfg(all(target_os = "linux", feature = "wayland-extensions"))]
+pub mod wayland;

@@ -74,6 +74,87 @@ pub mod translation;
 pub mod about_dialog;
 #[cfg(feature = "dbus")]
 pub mod appearance;
+pub mod application;
+pub mod bitmap;
+pub mod bitmap_private;
+pub mod canvas_2d;
+pub mod clipboard;
+pub mod color_profile;
 pub mod dialog_window;
+pub mod drag;
+pub mod embedded_files;
+pub mod event;
 pub mod file_chooser;
+pub mod file_drop_area;
+#[cfg(feature = "gpui-fast")]
+pub mod font_fallback;
+#[cfg(target_os = "linux")]
+pub mod font_file;
+pub mod geometry_conversions;
+pub mod gif_decoder;
+pub mod glyph_run;
+pub mod image_decoder;
+pub mod keys;
+pub mod layer;
+pub mod masked_layer;
+pub mod painter;
+#[cfg(feature = "gpui-fast")]
+mod painter_gradient;
+#[cfg(feature = "gpui-fast")]
+pub mod platform_window;
+pub mod raster_image;
+pub mod retained_bitmap;
+#[cfg(feature = "gpui-test-support")]
+pub mod test_driver;
+#[cfg(feature = "gpui-test-support")]
+pub mod test_input;
+pub mod text_configuration;
+pub mod text_context;
+#[cfg(feature = "gpui-fast")]
+pub mod text_layout;
+pub mod thumbnail_cache;
 pub mod toast;
+pub mod touch;
+pub mod view;
+pub mod view_underlay;
+pub mod window;
+pub mod window_restore;
+
+pub mod bitmap_painter;
+pub mod blurred_copy;
+pub mod fast_blur;
+pub mod fast_blur_effect;
+pub mod glass_material;
+pub mod multi_effect_blur;
+pub mod popup_glass;
+
+pub mod popup_placement;
+
+pub mod dated_icon;
+pub mod embedded_gpu;
+pub mod embedded_host;
+mod embedded_platform_window;
+pub mod embedded_window;
+pub mod frame_client;
+pub mod frame_submission;
+pub mod gtk_icon_cache;
+pub mod icon_loader;
+pub mod subsurface;
+
+pub mod header_backdrop;
+
+#[cfg(feature = "gpui-fast")]
+mod outer_shadow_private;
+pub mod scroller;
+#[cfg(feature = "gpui-fast")]
+mod scroller_native;
+
+mod path_private;
+#[cfg(feature = "gpui-fast")]
+pub mod text_input_bridge;
+
+#[cfg(target_os = "linux")]
+pub mod font_metrics_file;
+pub mod line_break_unicode;
+
+pub mod application_language;

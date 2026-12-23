@@ -32,6 +32,8 @@ pub struct TextField {
     password_character: String,
     marked: Option<Marked>,
     validator: Option<Validator>,
+    pub input_purpose: super::event::TextPurpose,
+    pub input_hints: u32,
     pub maximum_length: usize,
     pub placeholder: String,
     pub read_only: bool,
@@ -69,6 +71,8 @@ impl TextField {
             password_character: "•".into(),
             marked: None,
             validator: None,
+            input_purpose: Default::default(),
+            input_hints: super::event::NO_TEXT_HINT,
             maximum_length: 0,
             placeholder: String::new(),
             read_only: false,
@@ -148,8 +152,41 @@ impl TextField {
     pub fn editable(&self) -> bool {
         self.enabled && !self.read_only
     }
+    /// Byte-based Cutefish input state. Password-echo, disabled and read-only
+    /// fields never expose surrounding text to an input method.
+    pub fn text_input_state(
+        &self,
+        cursor_rectangle: super::geometry::RectF,
+    ) -> Option<super::event::TextInputState> {
+        if !self.accepts_ime() {
+            return None;
+        }
+        let snippet = super::surrounding_text::surrounding_text(
+            self.text(),
+            self.cursor_position(),
+            self.anchor(),
+        );
+        Some(super::event::TextInputState {
+            surrounding_text: snippet.text.into(),
+            cursor: snippet.cursor,
+            anchor: snippet.anchor,
+            cursor_rectangle,
+            purpose: self.input_purpose,
+            hints: self.input_hints,
+        })
+    }
+    /// GPUI has no secure input-purpose/hint transport. Rather than expose
+    /// surrounding text to a non-secure input method, use the same raw key
+    /// path already used by an obscured password field.
+    pub fn private_input(&self) -> bool {
+        self.echo == EchoMode::Password
+            || self.input_purpose == super::event::TextPurpose::Password
+            || self.input_hints
+                & (super::event::HIDDEN_TEXT_HINT | super::event::SENSITIVE_DATA_HINT)
+                != 0
+    }
     pub fn accepts_ime(&self) -> bool {
-        self.editable() && self.echo == EchoMode::Normal
+        self.editable() && !self.private_input()
     }
     pub fn copy(&self) -> Option<String> {
         (self.enabled

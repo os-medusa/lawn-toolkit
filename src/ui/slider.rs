@@ -164,7 +164,7 @@ impl Slider {
         let step = self.step / range;
         ((position / step).round() * step).clamp(0., 1.)
     }
-    fn handle_rect(&self, size: SizeF) -> RectF {
+    pub fn handle_rect(&self, size: SizeF) -> RectF {
         RectF {
             x: (size.width - HANDLE).max(0.) * self.visual_position(),
             y: (size.height - HANDLE) / 2.,

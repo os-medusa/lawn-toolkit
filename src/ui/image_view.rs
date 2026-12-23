@@ -74,6 +74,7 @@ mod native {
     #[derive(Clone, Hash, PartialEq, Eq)]
     struct Request {
         path: PathBuf,
+        thumbnail_root: Option<PathBuf>,
         stamp: Option<crate::ui::image_info::FileStamp>,
         size: (u32, u32),
         mode: FillMode,
@@ -91,6 +92,16 @@ mod native {
         type Output = Option<Arc<Picture>>;
         fn load(req: Request, _: &mut App) -> impl Future<Output = Self::Output> + Send + 'static {
             async move {
+                if let Some(root) = req.thumbnail_root {
+                    let pixels = crate::ui::thumbnail_cache::ThumbnailCache::new(root)
+                        .request(&req.path, req.size.0, req.size.1)?;
+                    return Some(Arc::new(Picture {
+                        width: pixels.width(),
+                        height: pixels.height(),
+                        native: pixels.rendered(),
+                        pixels,
+                    }));
+                }
                 let svg = req.path.extension().is_some_and(|e| {
                     e.eq_ignore_ascii_case("svg") || e.eq_ignore_ascii_case("svgz")
                 });
@@ -220,6 +231,7 @@ mod native {
     type Callback = Rc<dyn Fn(Status)>;
     struct State {
         path: PathBuf,
+        thumbnail_root: Option<PathBuf>,
         stamp: Option<crate::ui::image_info::FileStamp>,
         picture: Option<Arc<Picture>>,
         ratio: f64,
@@ -244,6 +256,7 @@ mod native {
         pub fn new(path: impl AsRef<Path>) -> Self {
             let view = Self(Rc::new(RefCell::new(State {
                 path: PathBuf::new(),
+                thumbnail_root: None,
                 stamp: None,
                 picture: None,
                 ratio: 1.,
@@ -377,6 +390,19 @@ mod native {
         pub fn set_source_size(&self, size: SizeF) {
             self.0.borrow_mut().source_size = size;
         }
+        pub fn set_thumbnail(&self, enabled: bool) {
+            self.0.borrow_mut().thumbnail_root = enabled.then(|| {
+                crate::ui::thumbnail_cache::ThumbnailCache::default()
+                    .root()
+                    .into()
+            });
+        }
+        pub fn set_thumbnail_cache(
+            &self,
+            cache: Option<&crate::ui::thumbnail_cache::ThumbnailCache>,
+        ) {
+            self.0.borrow_mut().thumbnail_root = cache.map(|v| v.root().into());
+        }
         pub fn set_auto_transform(&self, v: bool) {
             self.0.borrow_mut().transform = v;
         }
@@ -435,6 +461,7 @@ mod native {
                             }
                             let key = Request {
                                 path: s.path.clone(),
+                                thumbnail_root: s.thumbnail_root.clone(),
                                 stamp: s.stamp,
                                 size,
                                 mode,

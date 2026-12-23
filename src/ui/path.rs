@@ -38,6 +38,12 @@ fn f(pt: Point) -> PointF {
     p(pt.x, pt.y)
 }
 impl Path {
+    pub(crate) fn verbs(&self) -> &[kurbo::PathEl] {
+        &self.verbs
+    }
+    pub(super) fn from_native_verbs(verbs: Vec<PathEl>, fill_rule: FillRule) -> Self {
+        Self { verbs, fill_rule }
+    }
     pub fn new() -> Self {
         Self::default()
     }
@@ -153,7 +159,7 @@ impl Path {
     pub fn add_path(&mut self, other: &Path) {
         self.verbs.extend_from_slice(&other.verbs);
     }
-    fn normalized(&self, close_open: bool) -> BezPath {
+    pub(super) fn normalized(&self, close_open: bool) -> BezPath {
         let mut path = BezPath::new();
         let mut start = Point::ZERO;
         let mut open = false;
@@ -358,7 +364,11 @@ impl Path {
             .with_end_cap(cap)
             .with_join(join)
             .with_miter_limit(miter_limit);
-        let path = kurbo::stroke(self.normalized(false), &style, &Default::default(), 0.1);
+        self.stroke_outline(&style)
+    }
+    /// Geometry of a stroke, including its dash pattern, before the canvas transform.
+    pub fn stroke_outline(&self, style: &kurbo::Stroke) -> Self {
+        let path = kurbo::stroke(self.normalized(false), style, &Default::default(), 0.1);
         Self {
             verbs: path.into_elements(),
             fill_rule: FillRule::Winding,
@@ -367,14 +377,12 @@ impl Path {
     #[cfg(feature = "gpui-fast")]
     fn gpui_builder(
         &self,
-        origin: PointF,
+        map: impl Fn(Point) -> Point,
         mut builder: gpui::PathBuilder,
     ) -> gpui::Result<gpui::Path> {
         let pt = |p: Point| {
-            gpui::point(
-                gpui::px((origin.x + p.x) as f32),
-                gpui::px((origin.y + p.y) as f32),
-            )
+            let p = map(p);
+            gpui::point(gpui::px(p.x as f32), gpui::px(p.y as f32))
         };
         for &e in self.normalized(false).elements() {
             match e {
@@ -389,12 +397,19 @@ impl Path {
     }
     #[cfg(feature = "gpui-fast")]
     pub fn gpui_fill(&self, origin: PointF) -> gpui::Result<gpui::Path> {
+        self.gpui_fill_scaled(1., origin)
+    }
+    #[cfg(feature = "gpui-fast")]
+    pub(super) fn gpui_mapped_fill(
+        &self,
+        map: impl Fn(Point) -> Point,
+    ) -> gpui::Result<gpui::Path> {
         let rule = match self.fill_rule {
             FillRule::Winding => gpui::FillRule::NonZero,
             FillRule::EvenOdd => gpui::FillRule::EvenOdd,
         };
         self.gpui_builder(
-            origin,
+            map,
             gpui::PathBuilder::fill()
                 .with_style(gpui::PathStyle::Fill(gpui::FillOptions { fill_rule: rule })),
         )
@@ -406,7 +421,7 @@ impl Path {
         options: gpui::StrokeOptions,
     ) -> gpui::Result<gpui::Path> {
         self.gpui_builder(
-            origin,
+            |p| Point::new(origin.x + p.x, origin.y + p.y),
             gpui::PathBuilder::default().with_style(gpui::PathStyle::Stroke(options)),
         )
     }

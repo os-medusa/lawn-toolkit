@@ -3,6 +3,10 @@
 //! Menu items, rows and navigation from ui/menu.cpp. Indices are stable item
 //! indices, not positions in the filtered list of visible rows.
 #![cfg_attr(not(feature = "gpui-fast"), allow(dead_code))]
+use super::{
+    bubble_shape::{BubbleShape, Edge},
+    geometry::{PointF, SizeF},
+};
 use std::{
     rc::Rc,
     time::{Duration, Instant},
@@ -68,6 +72,8 @@ pub struct Menu {
     pub role: MenuRole,
     pub minimum_width: f32,
     pub drop_down: bool,
+    bubble_style: MenuBubble,
+    arrow_target: PointF,
     open: bool,
     current: Option<usize>,
     open_child: Option<usize>,
@@ -80,6 +86,16 @@ pub struct Menu {
     pub on_navigate_left: Option<Rc<dyn Fn()>>,
     #[cfg(feature = "gpui-fast")]
     native: native::Native,
+}
+#[derive(Clone, Copy)]
+struct MenuBubble(BubbleShape);
+impl Default for MenuBubble {
+    fn default() -> Self {
+        Self(BubbleShape {
+            continuous_corners: false,
+            ..Default::default()
+        })
+    }
 }
 pub const ROW_HEIGHT: f32 = 26.;
 pub const SEPARATOR_HEIGHT: f32 = 12.;
@@ -98,8 +114,70 @@ impl Menu {
     pub fn new() -> Self {
         Self::default()
     }
+    pub fn set_arrow(&mut self, edge: Edge, target: PointF) {
+        self.bubble_style.0.arrow_edge = edge;
+        self.arrow_target = target;
+    }
+    pub fn set_arrow_size(&mut self, width: f64, length: f64) {
+        self.bubble_style.0.arrow_width = width;
+        self.bubble_style.0.arrow_length = length;
+    }
+    pub fn set_continuous_corners(&mut self, value: bool) {
+        self.bubble_style.0.continuous_corners = value;
+    }
+    pub fn minimum_edge_length(&self, window_radius: f64) -> f64 {
+        self.bubble(SizeF::default(), 0., window_radius)
+            .minimum_edge_length()
+    }
+    fn bubble(&self, size: SizeF, position: f64, radius: f64) -> BubbleShape {
+        BubbleShape {
+            width: size.width,
+            height: size.height,
+            radius,
+            arrow_position: position,
+            ..self.bubble_style.0
+        }
+    }
+    fn arrow_position(&self, origin: PointF) -> f64 {
+        match self.bubble_style.0.arrow_edge {
+            Edge::Left | Edge::Right => self.arrow_target.y - origin.y,
+            _ => self.arrow_target.x - origin.x,
+        }
+    }
+    fn body_size_hint(&self, rows: SizeF, radius: f64) -> SizeF {
+        let shape = self.bubble(SizeF::default(), 0., radius);
+        let across = matches!(shape.arrow_edge, Edge::Left | Edge::Right);
+        let along = matches!(shape.arrow_edge, Edge::Top | Edge::Bottom);
+        SizeF {
+            width: (rows.width + 10. + if across { shape.arrow_length } else { 0. })
+                .max(self.minimum_width.into())
+                .max(if along {
+                    shape.minimum_edge_length()
+                } else {
+                    0.
+                }),
+            height: (rows.height + 10. + if along { shape.arrow_length } else { 0. }).max(
+                if across {
+                    shape.minimum_edge_length()
+                } else {
+                    0.
+                },
+            ),
+        }
+    }
     pub fn items(&self) -> &[Item] {
         &self.items
+    }
+    /// A compositor may activate a row by index. Clone the action before invoking
+    /// it so that it may safely mutate or destroy its menu.
+    #[cfg(all(target_os = "linux", feature = "wayland-extensions"))]
+    pub(crate) fn compositor_action(&self, index: usize) -> Option<Rc<dyn Fn()>> {
+        let item = self.items.get(index)?;
+        if item.enabled {
+            item.action.clone()
+        } else {
+            None
+        }
     }
     pub fn add_item(
         &mut self,
@@ -257,6 +335,8 @@ impl Menu {
     fn finish(&mut self) {
         if self.open {
             self.close_child();
+            #[cfg(feature = "gpui-fast")]
+            self.stop_edge_scroll();
             self.open = false;
             self.current = None;
             if let Some(f) = &self.on_closed {
@@ -444,9 +524,8 @@ impl Menu {
             }
         }
     }
-    pub fn popup_height(&self, available: f32) -> f32 {
-        let height = self
-            .items
+    fn rows_height(&self) -> f32 {
+        self.items
             .iter()
             .filter(|i| i.visible)
             .map(|i| {
@@ -456,8 +535,12 @@ impl Menu {
                     ROW_HEIGHT
                 }
             })
-            .sum::<f32>()
-            + 2. * CONTENT_MARGIN;
+            .sum()
+    }
+    pub fn popup_height(&self, available: f32) -> f32 {
+        self.limit_height(self.rows_height() + 2. * CONTENT_MARGIN, available)
+    }
+    fn limit_height(&self, height: f32, available: f32) -> f32 {
         if available <= 0. {
             return height;
         }

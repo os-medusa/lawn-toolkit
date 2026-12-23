@@ -11,6 +11,13 @@ pub struct Image {
     pixels: Vec<u32>,
 }
 impl Image {
+    pub(crate) fn from_words(width: u32, height: u32, pixels: Vec<u32>) -> Self {
+        Self {
+            width,
+            height,
+            pixels,
+        }
+    }
     pub fn new(width: u32, height: u32) -> Self {
         let n = u64::from(width) * u64::from(height);
         if width == 0 || height == 0 || n > 64 * 1024 * 1024 {
@@ -97,6 +104,41 @@ impl Image {
         } else {
             reader
         };
+        // Match the toolkit's GIF, PNM and TGA handling for files and buffers.
+        let format = reader.format();
+        let tga = if format.is_none() {
+            use std::io::{Read, Seek};
+            let mut file = super::image_info::regular_file(path)?;
+            let mut footer = [0; 26];
+            file.seek(std::io::SeekFrom::End(-26)).is_ok()
+                && file.read_exact(&mut footer).is_ok()
+                && super::image_formats::is_tga(&footer, path)
+        } else {
+            format == Some(image::ImageFormat::Tga)
+        };
+        if matches!(
+            format,
+            Some(image::ImageFormat::Pnm | image::ImageFormat::Gif)
+        ) || tga
+        {
+            use std::io::Read;
+            let mut b = Vec::new();
+            super::image_info::regular_file(path)?
+                .take(256 * 1024 * 1024 + 1)
+                .read_to_end(&mut b)
+                .ok()?;
+            if b.len() > 256 * 1024 * 1024 {
+                return None;
+            }
+            let raw = if tga {
+                super::image_formats::decode_tga(&b)
+            } else if format == Some(image::ImageFormat::Gif) {
+                super::image_formats::decode_gif(&b)
+            } else {
+                super::image_formats::decode_pnm(&b)
+            };
+            return (!raw.is_null()).then(|| raw.into_image());
+        }
         let mut decoder = reader.into_decoder().ok()?;
         let (w, h) = decoder.dimensions();
         if w == 0
@@ -106,12 +148,29 @@ impl Image {
         {
             return None;
         }
+        let profile = decoder
+            .icc_profile()
+            .ok()
+            .flatten()
+            .and_then(|icc| super::color_profile::SourceProfile::from_icc(&icc));
         let orientation = auto_transform.then(|| decoder.orientation().ok()).flatten();
         let mut decoded = DynamicImage::from_decoder(decoder).ok()?;
         if let Some(o) = orientation {
             decoded.apply_orientation(o);
         }
-        Some(Self::from_rgba(decoded.into_rgba8()))
+        let mut rgba = decoded.into_rgba8();
+        if let Some(profile) = profile {
+            let (w, h) = rgba.dimensions();
+            profile.to_srgb(
+                rgba.as_mut(),
+                w as usize,
+                h as usize,
+                w as usize * 4,
+                false,
+                false,
+            );
+        }
+        Some(Self::from_rgba(rgba))
     }
     /// Rasterise only with resvg, the renderer underlying GPUI Fast's SVG support.
     pub(crate) fn read_svg(path: &Path, size: Option<(u32, u32)>) -> Option<(Self, u32, u32)> {
@@ -121,20 +180,35 @@ impl Image {
             .take(16 * 1024 * 1024 + 1)
             .read_to_end(&mut bytes)
             .ok()?;
+        Self::read_svg_bytes(&bytes, size)
+    }
+    pub(crate) fn read_svg_bytes(
+        bytes: &[u8],
+        size: Option<(u32, u32)>,
+    ) -> Option<(Self, u32, u32)> {
+        Self::read_svg_at(bytes, |w, h| size.unwrap_or((w, h)))
+    }
+    pub(crate) fn read_svg_at(
+        bytes: &[u8],
+        target: impl FnOnce(u32, u32) -> (u32, u32),
+    ) -> Option<(Self, u32, u32)> {
+        use std::io::Read;
         if bytes.len() > 16 * 1024 * 1024 {
             return None;
         }
-        if bytes.starts_with(b"\x1f\x8b") {
-            let mut plain = Vec::new();
-            flate2::read::GzDecoder::new(&bytes[..])
+        let mut plain = Vec::new();
+        let bytes = if bytes.starts_with(b"\x1f\x8b") {
+            flate2::read::GzDecoder::new(bytes)
                 .take(32 * 1024 * 1024 + 1)
                 .read_to_end(&mut plain)
                 .ok()?;
             if plain.len() > 32 * 1024 * 1024 {
                 return None;
             }
-            bytes = plain;
-        }
+            &plain[..]
+        } else {
+            bytes
+        };
         // Share font discovery across SVG jobs, as GPUI's renderer does.
         static FONTS: std::sync::LazyLock<std::sync::Arc<resvg::usvg::fontdb::Database>> =
             std::sync::LazyLock::new(|| {
@@ -148,9 +222,9 @@ impl Image {
             ..Default::default()
         };
         options.image_href_resolver.resolve_string = Box::new(|_, _| None);
-        let tree = resvg::usvg::Tree::from_data(&bytes, &options).ok()?;
+        let tree = resvg::usvg::Tree::from_data(bytes, &options).ok()?;
         let native = tree.size().to_int_size();
-        let (w, h) = size.unwrap_or((native.width(), native.height()));
+        let (w, h) = target(native.width(), native.height());
         if w == 0 || h == 0 || u64::from(w) * u64::from(h) > 64 * 1024 * 1024 {
             return None;
         }

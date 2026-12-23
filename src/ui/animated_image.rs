@@ -123,7 +123,7 @@ mod native {
     use image::{AnimationDecoder, ImageDecoder};
     use std::{
         cell::RefCell,
-        io::{BufReader, Read, Seek, SeekFrom},
+        io::{BufReader, Read, Seek},
         path::{Path, PathBuf},
         rc::Rc,
         sync::Arc,
@@ -139,6 +139,7 @@ mod native {
         decoder: impl AnimationDecoder<'a>,
         frame_size: u64,
         loops: i32,
+        profile: Option<crate::ui::color_profile::SourceProfile>,
     ) -> Option<Arc<Frames>> {
         if frame_size == 0 || frame_size > 256 * 1024 * 1024 {
             return None;
@@ -146,7 +147,22 @@ mod native {
         let mut all = vec![];
         let mut delays = vec![];
         for f in decoder.into_frames().take((BUDGET / frame_size) as usize) {
-            let mut f = f.ok()?;
+            // Upstream keeps every complete frame before a decoder fails.
+            let Ok(mut f) = f else {
+                break;
+            };
+            if let Some(profile) = &profile {
+                let buf = f.buffer_mut();
+                let (w, h) = buf.dimensions();
+                profile.to_srgb(
+                    buf.as_mut(),
+                    w as usize,
+                    h as usize,
+                    w as usize * 4,
+                    false,
+                    false,
+                );
+            }
             for pixel in f.buffer_mut().pixels_mut() {
                 pixel.0.swap(0, 2);
             }
@@ -170,53 +186,6 @@ mod native {
             image::metadata::LoopCount::Finite(n) => i32::try_from(n.get()).unwrap_or(i32::MAX) - 1,
         }
     }
-    /// The image crate conflates GIF's missing NETSCAPE extension with endless.
-    /// Read extensions (not frame pixels) to preserve "play once" and finite repeats.
-    fn gif_repeats(mut r: impl Read + Seek) -> Option<i32> {
-        let mut head = [0; 13];
-        r.read_exact(&mut head).ok()?;
-        if head[10] & 128 != 0 {
-            r.seek(SeekFrom::Current(3 << ((head[10] & 7) + 1))).ok()?;
-        }
-        let mut b = [0];
-        while r.read_exact(&mut b).is_ok() {
-            match b[0] {
-                0x21 => {
-                    r.read_exact(&mut b).ok()?;
-                    let app = b[0] == 0xff;
-                    r.read_exact(&mut b).ok()?;
-                    let n = b[0] as usize;
-                    let mut record = [0; 255];
-                    r.read_exact(&mut record[..n]).ok()?;
-                    let loop_ext = app && matches!(&record[..n], b"NETSCAPE2.0" | b"ANIMEXTS1.0");
-                    if n == 0 {
-                        continue;
-                    }
-                    while r.read_exact(&mut b).is_ok() && b[0] != 0 {
-                        let n = b[0] as usize;
-                        r.read_exact(&mut record[..n]).ok()?;
-                        if loop_ext && n >= 3 && record[0] == 1 {
-                            let r = u16::from_le_bytes([record[1], record[2]]);
-                            return Some(if r == 0 { -1 } else { i32::from(r) });
-                        }
-                    }
-                }
-                0x2c => {
-                    let mut h = [0; 9];
-                    r.read_exact(&mut h).ok()?;
-                    if h[8] & 128 != 0 {
-                        r.seek(SeekFrom::Current(3 << ((h[8] & 7) + 1))).ok()?;
-                    }
-                    r.read_exact(&mut b).ok()?;
-                    while r.read_exact(&mut b).is_ok() && b[0] != 0 {
-                        r.seek(SeekFrom::Current(i64::from(b[0]))).ok()?;
-                    }
-                }
-                _ => break,
-            }
-        }
-        Some(0)
-    }
     impl Asset for Loader {
         type Source = (PathBuf, Option<crate::ui::image_info::FileStamp>);
         type Output = Option<Arc<Frames>>;
@@ -226,44 +195,50 @@ mod native {
         ) -> impl Future<Output = Self::Output> + Send + 'static {
             async move {
                 let mut f = BufReader::new(crate::ui::image_info::regular_file(&path)?);
-                let mut magic = [0; 12];
-                f.read_exact(&mut magic).ok()?;
+                let mut magic = Vec::with_capacity(12);
+                f.by_ref().take(12).read_to_end(&mut magic).ok()?;
+                if magic.is_empty() {
+                    return None;
+                }
                 f.rewind().ok()?;
                 if magic.starts_with(b"GIF8") {
-                    let loops = gif_repeats(&mut f)?;
+                    let loops = super::super::gif_decoder::playback_loops(&mut f).unwrap_or(0);
                     f.rewind().ok()?;
                     let d = image::codecs::gif::GifDecoder::new(f).ok()?;
                     let (w, h) = d.dimensions();
+                    let profile = None;
                     return collect(
                         d,
                         u64::from(w).saturating_mul(u64::from(h)).saturating_mul(4),
                         loops,
+                        profile,
                     );
                 }
-                if &magic[..4] == b"RIFF" && &magic[8..12] == b"WEBP" {
-                    let d = image::codecs::webp::WebPDecoder::new(f).ok()?;
-                    if d.has_animation() {
-                        let (w, h) = d.dimensions();
-                        let loops = repeat(d.loop_count());
-                        return collect(
-                            d,
-                            u64::from(w).saturating_mul(u64::from(h)).saturating_mul(4),
-                            loops,
-                        );
-                    }
-                } else if magic.starts_with(b"\x89PNG\r\n\x1a\n") {
-                    let d = image::codecs::png::PngDecoder::new(f).ok()?;
-                    if d.is_apng().ok()? {
-                        let (w, h) = d.dimensions();
-                        let d = d.apng().ok()?;
-                        let loops = repeat(d.loop_count());
-                        return collect(
-                            d,
-                            u64::from(w).saturating_mul(u64::from(h)).saturating_mul(4),
-                            loops,
-                        );
+                if magic.len() >= 12
+                    && &magic[..4] == b"RIFF"
+                    && &magic[8..12] == b"WEBP"
+                    && let Ok(mut d) = image::codecs::webp::WebPDecoder::new(f)
+                    && d.has_animation()
+                {
+                    let (w, h) = d.dimensions();
+                    let profile = d
+                        .icc_profile()
+                        .ok()
+                        .flatten()
+                        .and_then(|b| crate::ui::color_profile::SourceProfile::from_icc(&b));
+                    let loops = repeat(d.loop_count());
+                    if let Some(frames) = collect(
+                        d,
+                        u64::from(w).saturating_mul(u64::from(h)).saturating_mul(4),
+                        loops,
+                        profile,
+                    ) {
+                        return Some(frames);
                     }
                 }
+                // The original only animates GIF and WebP. APNG and all other
+                // supported formats pass through the ordinary still decoder,
+                // as does WebP when its animation decoder produced no frames.
                 let image = Image::from_file(&path);
                 if image.is_null() {
                     return None;
@@ -309,7 +284,7 @@ mod native {
             s.loaded = false;
             s.failed = false;
             s.play.set_frames(vec![], 0);
-            s.key = (!path.as_os_str().is_empty()).then(|| (path.into(), stamp));
+            s.key = Some((path.into(), stamp));
         }
         pub fn is_loaded(&self) -> bool {
             self.0.borrow().loaded

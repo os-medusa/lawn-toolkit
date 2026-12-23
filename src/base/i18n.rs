@@ -52,6 +52,7 @@ pub fn format(pattern: &str, arguments: &[(&str, &str)]) -> String {
     out
 }
 pub fn bind_domain_at(domain: &str, path: &Path) -> bool {
+    super::session_catalogs::bind(domain, path);
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     {
         use std::os::unix::ffi::OsStrExt;
@@ -83,6 +84,7 @@ pub fn set_domain(domain: &str) -> bool {
     if !bind_domain(domain) {
         return false;
     }
+    super::session_catalogs::set_domain(domain);
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     {
         CString::new(domain).is_ok_and(|d| unsafe { !ffi::textdomain(d.as_ptr()).is_null() })
@@ -114,6 +116,9 @@ fn lookup(domain: Option<&str>, context: Option<&str>, text: &str) -> String {
     if text.is_empty() {
         return String::new();
     }
+    if let Some(s) = super::session_catalogs::lookup(domain, context, text) {
+        return s;
+    }
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     {
         let Ok(d) = domain.map(CString::new).transpose() else {
@@ -134,6 +139,9 @@ fn lookup(domain: Option<&str>, context: Option<&str>, text: &str) -> String {
     text.into()
 }
 fn plural(domain: Option<&str>, one: &str, many: &str, n: u64) -> String {
+    if let Some(s) = super::session_catalogs::plural(domain, one, many, n) {
+        return format(&s, &[("n", &Locale::system().format_integer(n as i64))]);
+    }
     let mut pattern = if n == 1 {
         one.to_owned()
     } else {

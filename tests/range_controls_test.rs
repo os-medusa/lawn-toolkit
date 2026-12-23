@@ -202,3 +202,26 @@ fn indeterminate_progress_covers_a_third_and_retains_the_value() {
     p.set_indeterminate(false);
     assert_eq!(p.fill_rect(sz, 0.).unwrap().width, 90.);
 }
+
+#[test]
+fn busy_indicator_turns_restarts_and_stops_when_hidden() {
+    use lawn_toolkit::ui::progress_bar::BusyIndicator;
+    use std::time::Duration;
+    let mut busy = BusyIndicator::new();
+    assert_eq!(busy.size_hint(), size(22., 22.));
+    assert!(busy.is_running());
+    assert_eq!(busy.tick(0), Some(0.));
+    assert_eq!(busy.tick(250_000_000), Some(90.));
+    assert_eq!(busy.tick(1_000_000_000), Some(0.));
+    busy.set_duration(Duration::from_secs(2));
+    assert_eq!(busy.tick(1_000_000_000), Some(180.));
+    busy.set_visible(false);
+    assert_eq!(busy.tick(1_100_000_000), None);
+    busy.set_visible(true);
+    assert_eq!(busy.tick(2_000_000_000), Some(0.));
+    busy.set_running(false);
+    assert_eq!(busy.tick(2_500_000_000), None);
+    busy.set_running(true);
+    assert_eq!(busy.tick(3_000_000_000), Some(0.));
+    assert_eq!(busy.tick(3_500_000_000), Some(90.));
+}

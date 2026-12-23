@@ -59,6 +59,6 @@ a service owner announcement or its shortcutConventionChanged signal.
 
 ```sh
 cargo test --locked --no-default-features --features dbus-test-support \
-    --lib --test dbus_types_test --test dbus_ipc_test
+    --test model_suite dbus_
 cargo check --locked --features dbus
 ```

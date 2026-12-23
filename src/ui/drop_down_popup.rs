@@ -4,7 +4,7 @@
 //! presents the deferred element in a platform popup where available.
 use super::theme::Theme;
 use gpui::{prelude::*, *};
-use std::rc::Rc;
+use std::{cell::Cell, rc::Rc};
 pub type Measure = Rc<dyn Fn(&Window, &App) -> Size<Pixels>>;
 #[derive(Default)]
 pub struct DropDownPopup {
@@ -12,6 +12,7 @@ pub struct DropDownPopup {
     content_focus: Option<FocusHandle>,
     focus: Option<FocusHandle>,
     previous: Option<FocusHandle>,
+    bounds: Rc<Cell<Bounds<Pixels>>>,
     place: Option<(Bounds<Pixels>, f32)>,
     measure: Option<Measure>,
     pub on_closed: Option<Rc<dyn Fn()>>,
@@ -40,6 +41,9 @@ impl DropDownPopup {
     /// heightForWidth. By default GPUI measures the child's natural size.
     pub fn set_measure(&mut self, measure: Option<Measure>) {
         self.measure = measure;
+    }
+    pub fn surface_bounds(&self) -> Option<Bounds<Pixels>> {
+        self.is_open().then(|| self.bounds.get())
     }
     pub fn is_open(&self) -> bool {
         self.place.is_some()
@@ -114,22 +118,35 @@ impl Render for DropDownPopup {
         if let Some(content) = &self.content {
             body = body.child(content.clone());
         }
-        let target = Bounds::new(
-            point(r.origin.x.round(), r.origin.y.round()),
-            size(r.size.width.ceil(), r.size.height.ceil()),
-        );
+        let target = anchor_rect(r, gap);
+        let bounds = self.bounds.clone();
+        let measured = div()
+            .on_children_prepainted(move |children, _, _| {
+                if let Some(first) = children.first() {
+                    bounds.set(*first);
+                }
+            })
+            .child(body);
         div()
             .absolute()
             .child(
                 deferred(
                     anchored()
                         .attach(target, Anchor::BottomLeft)
-                        .offset(point(px(0.), px(gap)))
-                        .child(body),
+                        .child(measured),
                 )
                 .with_priority(2)
                 .beyond_window(),
             )
             .into_any_element()
     }
+}
+
+/// Gap belongs to both sides of the integer-pixel anchor rectangle, so an
+/// attached popup flipped above the control still leaves exactly that gap.
+pub(crate) fn anchor_rect(r: Bounds<Pixels>, gap: f32) -> Bounds<Pixels> {
+    Bounds::new(
+        point(r.origin.x.round(), r.origin.y.round() - px(gap)),
+        size(r.size.width.ceil(), r.size.height.ceil() + px(2. * gap)),
+    )
 }

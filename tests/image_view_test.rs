@@ -142,3 +142,39 @@ fn xbm_bits_and_icns_png_members_follow_original() {
     assert_eq!(read_image_info(&p.0, "image/x-icns").width, 6);
     assert_eq!(Image::from_file(&p.0).height(), 5);
 }
+
+#[test]
+fn partial_jpeg_header_has_oriented_size_without_scan_data() {
+    // EXIF little-endian Orientation=6 followed by SOF0; no DQT, DHT or scan.
+    let mut app1 = b"Exif\0\0II\x2a\0\x08\0\0\0\x01\0".to_vec();
+    app1.extend_from_slice(b"\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0");
+    let mut jpeg = b"\xff\xd8\xff\xe1".to_vec();
+    jpeg.extend_from_slice(&((app1.len() + 2) as u16).to_be_bytes());
+    jpeg.extend_from_slice(&app1);
+    jpeg.extend_from_slice(b"\xff\xc0\0\x11\x08\0\x14\0\x28");
+    let p = Temp::new("jpg", &jpeg);
+    let info = read_image_info(&p.0, "image/jpeg");
+    assert!(info.readable);
+    assert_eq!((info.width, info.height), (20, 40));
+    jpeg.truncate(8);
+    let p = Temp::new("jpg", &jpeg);
+    let info = read_image_info(&p.0, "image/jpeg");
+    assert!(info.readable);
+    assert_eq!((info.width, info.height), (0, 0));
+}
+#[test]
+fn svgz_metadata_survives_truncated_gzip_after_the_root_tag() {
+    use std::io::Write;
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    encoder
+        .write_all(br#"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="35">"#)
+        .unwrap();
+    encoder.write_all(&vec![b' '; 8192]).unwrap();
+    encoder.write_all(b"</svg>").unwrap();
+    let mut compressed = encoder.finish().unwrap();
+    compressed.truncate(compressed.len() - 8); // omit gzip footer
+    let p = Temp::new("svgz", &compressed);
+    let info = read_image_info(&p.0, "image/svg+xml-compressed");
+    assert!(info.readable && info.vector);
+    assert_eq!((info.width, info.height), (20, 35));
+}

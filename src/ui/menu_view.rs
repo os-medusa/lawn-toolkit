@@ -3,12 +3,13 @@
 //! GPUI's anchored surface, scroll handle and beyond-window presentation.
 //! The opaque fill is Cutefish's no-compositor-glass fallback.
 use super::{CONTENT_MARGIN, Choice, Menu, MenuItemState, ROW_HEIGHT, SEPARATOR_HEIGHT};
-use crate::ui::{color_id::ColorId, color_provider::ColorProvider, label::Label, theme::Theme};
 use crate::ui::{
-    geometry::RectF,
+    bubble_shape::{BubbleShape, Edge},
+    geometry::{PointF, RectF, SizeF},
     scroll_bar::ScrollBar,
     scroll_view::{BarPolicy, ScrollView},
 };
+use crate::ui::{color_id::ColorId, color_provider::ColorProvider, label::Label, theme::Theme};
 use gpui::{prelude::*, *};
 use std::cell::Cell;
 use std::rc::Rc;
@@ -29,6 +30,13 @@ pub(super) struct Native {
     hover_task: Option<Task<()>>,
     bounds: Rc<Cell<Bounds<Pixels>>>,
     centre: bool,
+    arrow_position: f64,
+    edge_task: Option<Task<()>>,
+    edge_step: i8,
+    edge_position: Option<Point<Pixels>>,
+    touch_tracking: bool,
+    touch_entered: bool,
+    touch_hover: Option<Vec<usize>>,
     available: Option<Bounds<Pixels>>,
 }
 #[derive(Debug, PartialEq, Eq)]
@@ -42,19 +50,148 @@ impl Menu {
     pub fn popup(&mut self, p: Point<Pixels>, w: &mut Window, cx: &mut Context<Self>) {
         self.show(Placement::Point(p), false, w, cx)
     }
+    /// Open a desktop context menu from the host's *Started* native long
+    /// press event. GPUI keeps that gesture in the same window and delivers
+    /// its subsequent movement/release to this retained menu, even when
+    /// it is presented by beyond_window. The host has chosen a menu (not
+    /// drag-away handling) for this gesture.
+    pub fn popup_from_long_press(
+        &mut self,
+        e: &LongPressEvent,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.drop_down || e.phase != TouchPhase::Started {
+            return false;
+        }
+        self.popup(e.start_position, w, cx);
+        self.native.touch_tracking = true;
+        self.native.touch_entered = false;
+        self.native.touch_hover = None;
+        w.capture_long_press(&cx.entity());
+        w.prevent_default();
+        true
+    }
     pub fn popup_at(&mut self, p: Point<Pixels>, w: &mut Window, cx: &mut Context<Self>) {
         self.show(Placement::Point(p), false, w, cx);
         let s = self.implicit_size(w, cx);
-        let a = self
-            .native
-            .available
-            .unwrap_or(Bounds::new(Point::default(), w.viewport_size()));
-        let max_x = a.right() - s.width - px(7.);
-        let max_y = a.bottom() - s.height - px(7.);
-        self.native.place = Some(Placement::Point(point(
-            p.x.round().min(max_x).max(a.left() + px(6.)),
-            p.y.round().min(max_y).max(a.top() + px(6.)),
-        )));
+        let a = self.native.available.unwrap_or_else(|| {
+            Bounds::new(
+                Point::default(),
+                w.display(cx)
+                    .map(|d| d.bounds().size)
+                    .unwrap_or(w.viewport_size()),
+            )
+        });
+        let mut origin = point(p.x.round(), p.y.round());
+        if a.size.width > px(0.) && a.size.height > px(0.) {
+            let max_x = a.right() - s.width - px(7.);
+            let max_y = a.bottom() - s.height - px(7.);
+            origin.x = origin.x.min(max_x).max(a.left() + px(6.));
+            origin.y = origin.y.min(max_y).max(a.top() + px(6.));
+        }
+        self.native.place = Some(Placement::Point(origin));
+    }
+    /// Last drawn popup bounds and original body/arrow geometry in its coordinates.
+    pub fn surface_bounds(&self) -> Option<Bounds<Pixels>> {
+        self.open.then(|| self.native.bounds.get())
+    }
+    pub fn surface_shape(&self, cx: &App) -> Option<BubbleShape> {
+        let bounds = self.surface_bounds()?;
+        Some(self.bubble(
+            SizeF {
+                width: bounds.size.width.into(),
+                height: bounds.size.height.into(),
+            },
+            self.native.arrow_position,
+            Theme::current(cx).window_radius,
+        ))
+    }
+    pub fn scroll_position(&self) -> PointF {
+        self.native.scroll.scroll_position()
+    }
+    pub(super) fn stop_edge_scroll(&mut self) {
+        self.native.edge_task.take();
+        self.native.edge_step = 0;
+        self.native.edge_position = None;
+    }
+    fn touch_edge(
+        &mut self,
+        path: &[usize],
+        phase: TouchPhase,
+        position: Point<Pixels>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(m) = self.level(path) else { return };
+        if !m.open || m.drop_down {
+            return;
+        }
+        if matches!(phase, TouchPhase::Ended | TouchPhase::Cancelled)
+            || !m.native.bounds.get().contains(&position)
+        {
+            m.stop_edge_scroll();
+            return;
+        }
+        let h = m.native.scroll.scroll_handle();
+        let view = h.bounds();
+        let edge = px(ROW_HEIGHT / 2.).min(view.size.height / 4.);
+        let step = if position.y < view.top() + edge {
+            -1
+        } else if position.y >= view.bottom() - edge {
+            1
+        } else {
+            0
+        };
+        if step == 0 || h.max_offset().y <= px(0.) {
+            m.stop_edge_scroll();
+            return;
+        }
+        m.native.edge_step = step;
+        m.native.edge_position = Some(position);
+        if m.native.edge_task.is_some() {
+            return;
+        }
+        let path = path.to_owned();
+        m.native.edge_task = Some(cx.spawn_in(w, async move |weak, cx| {
+            let mut delay = 220;
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(delay))
+                    .await;
+                let result = cx.update(|_, cx| {
+                    weak.update(cx, |root, cx| {
+                        let Some(m) = root.level(&path) else {
+                            return false;
+                        };
+                        if !m.open || m.native.edge_step == 0 {
+                            return false;
+                        }
+                        let before = m.native.scroll.scroll_position();
+                        m.native.scroll.set_scroll_position(PointF {
+                            x: before.x,
+                            y: before.y
+                                + f64::from(m.native.edge_step) * f64::from(ROW_HEIGHT) / 4.,
+                        });
+                        if before == m.native.scroll.scroll_position() {
+                            m.stop_edge_scroll();
+                            return false;
+                        }
+                        if let Some(point) = m.native.edge_position {
+                            // The content moves under the still finger, like
+                            // Rows::scrolled in the original.
+                            m.current = m.row_at_touch(point);
+                        }
+                        cx.notify();
+                        true
+                    })
+                });
+                if !matches!(result, Ok(Ok(true))) {
+                    break;
+                }
+                delay = 45;
+            }
+        }));
     }
     pub fn set_available_geometry(&mut self, a: Option<Bounds<Pixels>>) {
         self.native.available = a;
@@ -74,6 +211,9 @@ impl Menu {
             self.close(w, cx);
         }
         self.start(keyboard, false);
+        self.native.touch_tracking = false;
+        self.native.touch_entered = false;
+        self.native.touch_hover = None;
         self.native.place = Some(place);
         self.native.centre = self.drop_down;
         self.native.scroll = ScrollView::new();
@@ -87,6 +227,9 @@ impl Menu {
             return;
         }
         self.finish();
+        self.native.touch_tracking = false;
+        self.native.touch_entered = false;
+        self.native.touch_hover = None;
         if self.native.focus.as_ref().is_some_and(|h| h.is_focused(w)) {
             if let Some(h) = self.native.previous.take() {
                 h.focus(w, cx)
@@ -128,9 +271,16 @@ impl Menu {
             .map(|b| b.size.height)
             .or_else(|| w.display(cx).map(|d| d.bounds().size.height))
             .unwrap_or(w.viewport_size().height);
+        let hint = self.body_size_hint(
+            SizeF {
+                width: width.into(),
+                height: self.rows_height().into(),
+            },
+            Theme::current(cx).window_radius,
+        );
         size(
-            px((width + 10.).max(self.minimum_width).ceil()),
-            px(self.popup_height(height.into())),
+            px(hint.width.ceil() as f32),
+            px(self.limit_height(hint.height.ceil() as f32, height.into())),
         )
     }
     fn key_event(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
@@ -254,6 +404,112 @@ impl Menu {
         b.size.width -= px(5.);
         b
     }
+    fn row_at_touch(&self, p: Point<Pixels>) -> Option<usize> {
+        if !self.native.scroll.scroll_handle().bounds().contains(&p) {
+            return None;
+        }
+        self.items
+            .iter()
+            .enumerate()
+            .find(|(i, item)| item.visible && !item.separator && self.row_bounds(*i).contains(&p))
+            .map(|(i, _)| i)
+    }
+    fn touch_path_at(&self, p: Point<Pixels>, path: &mut Vec<usize>) -> bool {
+        if !self.open {
+            return false;
+        }
+        if let Some(i) = self.open_child {
+            path.push(i);
+            if self.submenu(i).is_some_and(|m| m.touch_path_at(p, path)) {
+                return true;
+            }
+            path.pop();
+        }
+        self.native.bounds.get().contains(&p)
+    }
+    fn leave_touch_path(&mut self, path: &[usize]) {
+        if let Some(m) = self.level(path) {
+            m.stop_edge_scroll();
+            if m.open_child.is_none() && !m.keyboard {
+                m.current = None;
+            }
+        }
+    }
+    fn tracked_long_press(&mut self, e: &LongPressEvent, w: &mut Window, cx: &mut Context<Self>) {
+        if !self.open || !self.native.touch_tracking || e.phase == TouchPhase::Started {
+            return;
+        }
+        if !w.has_long_press_capture(&cx.entity()) {
+            return;
+        }
+        let mut path = Vec::new();
+        let hit = self.touch_path_at(e.position, &mut path);
+        let previous = self.native.touch_hover.take();
+        if let Some(old) = &previous {
+            if !hit || *old != path {
+                self.leave_touch_path(old);
+            }
+        }
+        match e.phase {
+            TouchPhase::Moved => {
+                if hit {
+                    let mut row = None;
+                    if let Some(menu) = self.level(&path) {
+                        row = menu.row_at_touch(e.position);
+                        menu.keyboard = false;
+                        if row.is_some() || menu.open_child.is_none() {
+                            menu.current = row;
+                            if menu.open_child != row {
+                                menu.close_child();
+                            }
+                            if let Some(i) = row {
+                                if menu.selectable(i) && menu.submenu(i).is_some() {
+                                    menu.open_submenu(i, false);
+                                }
+                            }
+                        }
+                    }
+                    // The original only commits a held gesture to the
+                    // menu after entering a row, not while crossing a margin.
+                    if row.is_some() {
+                        self.native.touch_entered = true;
+                    }
+                    if self.native.touch_entered {
+                        self.native.touch_hover = Some(path.clone());
+                        self.touch_edge(&path, e.phase, e.position, w, cx);
+                    }
+                }
+            }
+            TouchPhase::Ended | TouchPhase::Cancelled => {
+                self.native.touch_tracking = false;
+                let entered = std::mem::replace(&mut self.native.touch_entered, false);
+                if let Some(old) = &previous {
+                    self.leave_touch_path(old);
+                }
+                if hit {
+                    self.leave_touch_path(&path);
+                }
+                if e.phase == TouchPhase::Ended && entered && hit && previous.is_some() {
+                    if let Some(menu) = self.level(&path) {
+                        if let Some(i) = menu
+                            .row_at_touch(e.position)
+                            .filter(|i| menu.selectable(*i))
+                        {
+                            let a = if menu.submenu(i).is_some() {
+                                Choice::Open(i)
+                            } else {
+                                Choice::Activate(i)
+                            };
+                            self.act(&path, a, false, w, cx);
+                        }
+                    }
+                }
+            }
+            TouchPhase::Started => {}
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
     fn check_pointer(&mut self, position: Point<Pixels>) -> bool {
         let Some(i) = self.open_child else {
             return false;
@@ -302,6 +558,28 @@ impl Menu {
     ) -> AnyElement {
         let s = self.implicit_size(w, cx);
         let theme = Theme::current(cx).clone();
+        let anchor_origin = match place {
+            Placement::Point(p) => p,
+            Placement::For(b, g) => point(b.origin.x.round(), b.origin.y.round() - px(g)),
+            Placement::Beside(b) => b.origin,
+        };
+        self.native.arrow_position = self.arrow_position(PointF {
+            x: anchor_origin.x.into(),
+            y: anchor_origin.y.into(),
+        });
+        let shape = self.bubble(
+            SizeF {
+                width: s.width.into(),
+                height: s.height.into(),
+            },
+            self.native.arrow_position,
+            theme.window_radius,
+        );
+        let body = shape.body_rect();
+        let left = body.x as f32;
+        let top = body.y as f32;
+        let right = (shape.width - body.right()) as f32;
+        let bottom = (shape.height - body.bottom()) as f32;
         let colors = ColorProvider::current(cx);
         let color = |id| Rgba::from(colors.get(id));
         let check = self.checked().is_some();
@@ -338,7 +616,7 @@ impl Menu {
                 continue;
             }
             if self.native.centre && checked == Some(i) {
-                let offset = (y + ROW_HEIGHT / 2. - (f32::from(s.height) - 10.) / 2.).max(0.);
+                let offset = (y + ROW_HEIGHT / 2. - (body.height as f32 - 10.) / 2.).max(0.);
                 scroll.set_offset(point(px(0.), px(-offset)));
             }
             let ink = if !r.enabled {
@@ -471,11 +749,65 @@ impl Menu {
             .occlude()
             .w(s.width)
             .h(s.height)
-            .pl(px(CONTENT_MARGIN))
-            .py(px(CONTENT_MARGIN))
-            .bg(Rgba::from(theme.second_background))
-            .rounded(px(theme.window_radius as f32))
-            .child(self.native.scroll.element("menu-rows", list));
+            .pl(px(left + CONTENT_MARGIN))
+            .pr(px(right))
+            .pt(px(top + CONTENT_MARGIN))
+            .pb(px(bottom + CONTENT_MARGIN));
+        let surface_color = Rgba::from(theme.second_background);
+        if shape.arrow_edge != Edge::None || shape.continuous_corners {
+            surface = surface.child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, (), w, _| {
+                        let origin = PointF {
+                            x: bounds.origin.x.into(),
+                            y: bounds.origin.y.into(),
+                        };
+                        if let Ok(path) = shape.path().gpui_fill(origin) {
+                            w.paint_path(path, surface_color);
+                        }
+                    },
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .w(s.width)
+                .h(s.height),
+            );
+        } else {
+            surface = surface
+                .bg(surface_color)
+                .rounded(px(theme.window_radius as f32));
+        }
+        surface = surface.child(self.native.scroll.element("menu-rows", list));
+        if !self.drop_down {
+            // A native phased touch long-press is the press-and-slide gesture
+            // that can enter a desktop menu opened by a different view. Do not
+            // intercept ordinary taps, scroll gestures, or mouse motion.
+            let touch_path = path.clone();
+            let notify = cx.listener(move |root, e: &LongPressEvent, w, cx| {
+                if root.native.touch_tracking {
+                    if touch_path.is_empty() {
+                        root.tracked_long_press(e, w, cx);
+                    }
+                } else {
+                    root.touch_edge(&touch_path, e.phase, e.position, w, cx)
+                }
+            });
+            surface = surface.child(
+                canvas(
+                    |_, _, _| (),
+                    move |_, (), w, _| {
+                        w.on_mouse_event(move |e: &LongPressEvent, phase, w, cx| {
+                            if phase.capture() {
+                                notify(e, w, cx);
+                            }
+                        });
+                    },
+                )
+                .absolute(),
+            );
+        }
         let path_move = path.clone();
         let path_leave = path.clone();
         surface = surface
@@ -491,6 +823,9 @@ impl Menu {
             }))
             .on_hover(cx.listener(move |root, over: &bool, w, cx| {
                 if !*over {
+                    if let Some(m) = root.level(&path_leave) {
+                        m.stop_edge_scroll();
+                    }
                     if let Some(m) = root.level(&path_leave)
                         && m.open_child.is_none()
                         && !m.keyboard
@@ -531,9 +866,9 @@ impl Menu {
                     },
                 )
                 .absolute()
-                .right(px(1.))
-                .top(px(radius))
-                .bottom(px(radius))
+                .right(px(1. + right))
+                .top(px(top + radius))
+                .bottom(px(bottom + radius))
                 .w(px(3.)),
             );
         }
@@ -571,9 +906,10 @@ impl Menu {
             .child(surface);
         let anchor = match place {
             Placement::Point(p) => anchored().position(p),
-            Placement::For(r, g) => anchored()
-                .attach(r, Anchor::BottomLeft)
-                .offset(point(px(0.), px(g))),
+            Placement::For(r, g) => anchored().attach(
+                super::super::drop_down_popup::anchor_rect(r, g),
+                Anchor::BottomLeft,
+            ),
             Placement::Beside(r) => anchored().attach(r, Anchor::TopRight),
         };
         deferred(anchor.snap_to_window_with_margin(px(6.)).child(wrapper))

@@ -17,17 +17,25 @@ struct Directory {
     scale: i64,
     threshold: i64,
     generic: bool,
+    applications: bool,
 }
 #[derive(Clone, Default)]
 struct Index {
+    gtk: Vec<Option<super::gtk_icon_cache::GtkIconCache>>,
     roots: Vec<PathBuf>,
     parents: Vec<String>,
     dirs: Vec<Directory>,
 }
+#[derive(Clone, Default, Debug, PartialEq)]
+pub struct Resolved {
+    pub path: PathBuf,
+    pub plate: Option<PathBuf>,
+    pub dated: Option<PathBuf>,
+}
 #[derive(Default)]
 struct Cache {
     indexes: HashMap<String, Index>,
-    paths: HashMap<(String, i32, i32), Option<PathBuf>>,
+    paths: HashMap<(String, i32, i32), Option<Resolved>>,
 }
 pub struct IconThemeLookup {
     theme: String,
@@ -124,11 +132,16 @@ impl IconThemeLookup {
                             max: number("MaxSize", size),
                             threshold: number("Threshold", 2),
                             scale: number("Scale", 1).max(1),
+                            applications: get(n, "Context") == "Applications",
                             generic: !matches!(get(n, "Context"), "Applications" | "MimeTypes"),
                         }
                     })
                     .collect();
                 Index {
+                    gtk: roots
+                        .iter()
+                        .map(|root| super::gtk_icon_cache::GtkIconCache::open(root))
+                        .collect(),
                     roots,
                     parents: list(get(main, "Inherits"))
                         .filter(|p| name_ok(p))
@@ -148,13 +161,28 @@ impl IconThemeLookup {
         scale: i32,
         visited: &mut HashSet<String>,
         cache: &mut Cache,
-    ) -> Option<PathBuf> {
+    ) -> Option<(PathBuf, bool)> {
         if !name_ok(theme) || !visited.insert(theme.into()) {
             return None;
         }
         let idx = self.index(theme, cache);
         let mut entries = vec![];
-        for root in &idx.roots {
+        for (root_index, root) in idx.roots.iter().enumerate() {
+            if let Some(found) = idx.gtk[root_index].as_ref().and_then(|gtk| gtk.lookup(n)) {
+                for im in found {
+                    if let Some(d) = idx.dirs.iter().find(|d| d.path == im.directory)
+                        && (!shortened || d.generic)
+                    {
+                        let dir = root.join(&d.path);
+                        if im.png {
+                            entries.insert(0, (d, dir.join(format!("{n}.png"))))
+                        } else if im.svg {
+                            entries.push((d, dir.join(format!("{n}.svg"))))
+                        }
+                    }
+                }
+                continue;
+            }
             for d in &idx.dirs {
                 if shortened && !d.generic {
                     continue;
@@ -198,13 +226,13 @@ impl IconThemeLookup {
                     }
                 }
             };
-            if let Some((_, p)) = entries.iter().find(|(d, _)| exact(d)) {
-                return Some(p.clone());
+            if let Some((d, p)) = entries.iter().find(|(d, _)| exact(d)) {
+                return Some((p.clone(), theme != self.theme && d.applications));
             }
             return entries
                 .into_iter()
                 .min_by_key(|(d, _)| distance(d))
-                .map(|(_, p)| p);
+                .map(|(d, p)| (p, theme != self.theme && d.applications));
         }
         for parent in idx.parents.iter().map(String::as_str).chain(
             (theme != "hicolor" && !idx.parents.iter().any(|p| p == "hicolor"))
@@ -217,9 +245,15 @@ impl IconThemeLookup {
         None
     }
     pub fn lookup(&self, name: &str, size: i32, scale: f64) -> Option<PathBuf> {
+        self.resolve(name, size, scale).map(|r| r.path)
+    }
+    pub fn resolve(&self, name: &str, size: i32, scale: f64) -> Option<Resolved> {
         let p = Path::new(name);
         if p.is_absolute() {
-            return p.is_file().then(|| p.into());
+            return p.is_file().then(|| Resolved {
+                path: p.into(),
+                ..Default::default()
+            });
         }
         if !name_ok(name) {
             return None;
@@ -259,8 +293,31 @@ impl IconThemeLookup {
                     .into_iter()
                     .map(|s| r.join(format!("{name}.{s}")))
                     .find(|p| p.is_file())
+                    .map(|p| (p, true))
             });
         }
+        let out = out.map(|(path, foreign)| {
+            let plate = if foreign && !name.ends_with("-symbolic") {
+                self.search(
+                    &self.theme,
+                    "cutefish-application-plate",
+                    false,
+                    64,
+                    1,
+                    &mut HashSet::new(),
+                    &mut cache,
+                )
+                .map(|(p, _)| p)
+            } else {
+                None
+            };
+            let dated = if !foreign {
+                super::dated_icon::dated_template(&path)
+            } else {
+                None
+            };
+            Resolved { path, plate, dated }
+        });
         cache.paths.insert(key, out.clone());
         out
     }

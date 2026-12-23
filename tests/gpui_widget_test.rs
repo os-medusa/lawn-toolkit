@@ -159,3 +159,31 @@ fn text_field_focus_and_input_use_gpui() {
         "abc"
     );
 }
+
+#[test]
+fn busy_indicator_renders_refresh_glyph_and_tracks_native_frame_clock() {
+    use lawn_toolkit::ui::progress_bar::BusyIndicator;
+    use std::time::Duration;
+    let mut app = TestApp::new();
+    app.update(ui::init);
+    let mut window = app.open_window(|_, _| BusyIndicator::new());
+    window.draw();
+    assert_eq!(window.read(|busy, _| busy.angle()), 0.);
+    app.advance_clock(Duration::from_millis(250));
+    window.update(|_, w, cx| {
+        w.simulate_next_frame(cx);
+    });
+    window.draw();
+    assert!((window.read(|busy, _| busy.angle()) - 90.).abs() < 0.01);
+    window.update(|busy, _, cx| {
+        busy.set_running(false);
+        cx.notify();
+    });
+    window.draw();
+    app.advance_clock(Duration::from_millis(250));
+    window.update(|_, w, cx| {
+        w.simulate_next_frame(cx);
+    });
+    window.draw();
+    assert!((window.read(|busy, _| busy.angle()) - 90.).abs() < 0.01);
+}

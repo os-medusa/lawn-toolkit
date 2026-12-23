@@ -21,12 +21,12 @@ Rust uses Rc/Weak and RAII instead of raw owner pointers in the foreground; std:
 Run the headless integration targets:
 
 ```sh
-cargo test --locked --no-default-features --test base_system_events_test --test base_workers_logging_test --test base_settings_socket_test --test base_mime_bundle_test --test base_applications_test
+cargo test --locked --no-default-features --test model_suite base_
 cargo check --locked --no-default-features --features dbus
 ```
 
 The file watcher tests create/replace actual files, the process tests launch real children, and back-pressure is exercised with a real connected Unix socketpair. The local server listen/connect/stale-path scenario is implemented but was not verified here: even a plain std::os::unix::net::UnixListener::bind in the test fixture was denied by the test host. To exercise that separate capability on an ordinary Linux desktop:
 
 ```sh
-cargo test --locked --no-default-features --test base_settings_socket_test local_server_stale_vs_live_and_owned_connection -- --ignored
+cargo test --locked --no-default-features --test model_suite base_settings_socket_test::local_server_stale_vs_live_and_owned_connection -- --ignored --exact
 ```

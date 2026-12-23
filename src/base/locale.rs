@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! Locale categories, regional preferences and decimal formatting from
 //! base/locale.cpp. Region/language maximization and symbols come from ICU4X.
+use super::session_language::Environment;
 use icu_decimal::{
     DecimalFormatter,
     input::{Decimal, SignDisplay},
@@ -176,11 +177,11 @@ fn system_var(key: &str) -> Option<String> {
         .find_map(|p| read_var(&fs::read_to_string(p).ok()?, key))
 }
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
-fn category(cat: i32) -> String {
+fn native_category(cat: i32, name: &std::ffi::CStr) -> String {
     // glibc _NL_LOCALE_NAME(cat) as defined by langinfo.h. newlocale reads
     // the environment and gives C when the selected libc locale is unavailable.
     unsafe {
-        let loc = libc::newlocale(1 << cat, c"".as_ptr(), std::ptr::null_mut());
+        let loc = libc::newlocale(1 << cat, name.as_ptr(), std::ptr::null_mut());
         if loc.is_null() {
             return "C".into();
         }
@@ -195,8 +196,41 @@ fn category(cat: i32) -> String {
     }
 }
 #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
-fn category(_: i32) -> String {
+fn native_category(_: i32, _: &std::ffi::CStr) -> String {
     "C".into()
+}
+static SESSION_ENV: RwLock<Option<Environment>> = RwLock::new(None);
+pub(crate) fn category_id(key: &str, env: &Environment) -> String {
+    let cat = match key {
+        "LC_MESSAGES" => libc::LC_MESSAGES,
+        "LC_TIME" => libc::LC_TIME,
+        "LC_NUMERIC" => libc::LC_NUMERIC,
+        "LC_COLLATE" => libc::LC_COLLATE,
+        _ => libc::LC_CTYPE,
+    };
+    let name = ["LC_ALL", key, "LANG"]
+        .into_iter()
+        .find_map(|k| env.get(k).filter(|v| !v.is_empty()))
+        .map_or("C", String::as_str);
+    std::ffi::CString::new(name).map_or_else(|_| "C".into(), |n| native_category(cat, &n))
+}
+fn category(cat: i32) -> String {
+    if let Some(env) = &*SESSION_ENV.read().unwrap() {
+        let key = match cat {
+            libc::LC_MESSAGES => "LC_MESSAGES",
+            libc::LC_TIME => "LC_TIME",
+            libc::LC_COLLATE => "LC_COLLATE",
+            libc::LC_NUMERIC => "LC_NUMERIC",
+            _ => "LC_CTYPE",
+        };
+        return category_id(key, env);
+    }
+    native_category(cat, c"")
+}
+/// Change the input to subsequent system locale reloads. This is an
+/// application-owned environment, NOT a mutation of the POSIX process.
+pub(crate) fn set_session_categories(env: Option<&Environment>) {
+    *SESSION_ENV.write().unwrap() = env.cloned();
 }
 #[derive(Clone)]
 struct Numbers {

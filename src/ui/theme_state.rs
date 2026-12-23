@@ -35,8 +35,17 @@ impl ThemeState {
 /// Initialize the toolkit's state before opening its windows.
 pub fn init(cx: &mut App) {
     if !cx.has_global::<ThemeState>() {
+        crate::base::i18n::bind_domain(super::translation::TRANSLATION_DOMAIN);
+    }
+    if !cx.has_global::<ThemeState>() {
         cx.set_global(ThemeState::default());
     }
+    #[cfg(target_os = "linux")]
+    if cx.graphical_environment().is_some() {
+        super::application_language::ApplicationLanguage::install(cx);
+    }
+    #[cfg(all(feature = "dbus", target_os = "linux"))]
+    super::application_language::init_wayland_session(cx);
 }
 impl Theme {
     pub fn current(cx: &App) -> &Self {

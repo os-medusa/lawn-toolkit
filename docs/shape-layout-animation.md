@@ -60,3 +60,15 @@ do not request frames. Model-only callers pass nanosecond timestamps to
 
 kurbo 0.13.2 is used under its MIT license (also offered under Apache-2.0);
 see `licenses/kurbo-MIT.txt`. It is used for geometry, not painting.
+
+`ui/path_private.h` is represented by `path_private.rs`. The upstream
+closed-contour recognizer preserves corner order, winding, start index and
+the original kappa/tolerances. A recognized rect with circular corner radii
+takes the GPUI native quad path in Painter. Noncircular elliptical corners,
+non-axis-aligned or noncanonical curves still use GPUI's path builder.
+`Path::gpui_fill_scaled` does offset-then-scale in double precision;
+`gpui_fill_transformed` maps in double before creating GPUI coordinates.
+`to_bez_path` / `from_bez_path` preserve editable curves and closure (supply
+the fill rule when importing). They do not claim to extract Skia or GPUI
+render primitives: GPUI's paint-ready path privately stores decomposed curves,
+not the original verbs or rational conics.

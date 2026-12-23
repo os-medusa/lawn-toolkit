@@ -23,7 +23,7 @@ Modules already covered by GPUI/Rust do not need a second implementation. Preser
 | `base/file_watcher` | Ported/tested inotify and atomic replacement detection |
 | `base/geometry` | Ported/tested: Rust data and ownership adaptation; see source notes |
 | `base/hash` | Ported/tested: Rust data and ownership adaptation; see source notes |
-| `base/i18n` | Ported/tested GNU gettext catalogs and formatting |
+| `base/i18n` | Ported/tested GNU gettext catalogs, formatting and application-local live language switch |
 | `base/json` | Ported/tested ordered JSON with limits and original formatting |
 | `base/local_socket` | Partial: tested Unix socketpair and I/O; named listener bind is host-only test |
 | `base/locale` | Ported portable locale handling; optional native ICU4C verified against 209 reference outputs |
@@ -35,7 +35,7 @@ Modules already covered by GPUI/Rust do not need a second implementation. Preser
 | `base/process` | Ported/tested actual Unix child process I/O, lifecycle and termination |
 | `base/property_list` | Ported/tested XML and binary plist with bounds |
 | `base/region` | Ported/tested: Rust data and ownership adaptation; see source notes |
-| `base/session_language` | Ported/tested locale environment and refresh model; real bus integration remains separate |
+| `base/session_language` | Ported/tested locale environment, live gettext refresh, child environment and native D-Bus language watcher; external session bus not verified |
 | `base/settings` | Ported/tested QSettings-compatible persistence with exact reference bytes |
 | `base/signal` | Ported/tested: Rust data and ownership adaptation; see source notes |
 | `base/strings` | Ported/tested: Rust data and ownership adaptation; see source notes |
@@ -51,118 +51,118 @@ Modules already covered by GPUI/Rust do not need a second implementation. Preser
 | Upstream module | Status |
 | --- | --- |
 | `ui/about_dialog` | Ported native content, sizing, link and close controls |
-| `ui/animated_image` | Partial: stock GIF/APNG/WebP decoding and native frame clock; remaining codec/compositor differences in images.md |
+| `ui/animated_image` | Partial: original GIF/WebP frame budget, damaged-tail retention and APNG still behavior with native GPUI frame clock; sampling differences documented |
 | `ui/animation` | Ported/tested original easing and GPUI native frame progression |
-| `ui/appearance` | Partial: original read-only service GetAll/signal mapping and GPUI theme update; live Cutefish service not tested |
-| `ui/application` | Open: port not yet completed |
-| `ui/bitmap` | Open: port not yet completed |
-| `ui/bitmap_painter` | Open: map to stock GPUI/Rust API and validate consumers; not yet declared replaced |
-| `ui/bitmap_private` | Open: map to stock GPUI/Rust API and validate consumers; not yet declared replaced |
-| `ui/blurred_copy` | Open: compositor/renderer-specific compatibility requires verification |
+| `ui/appearance` | Partial: original read-only service GetAll/signal mapping and GPUI theme update; in-process D-Bus peer tested, live Cutefish service not tested |
+| `ui/application` | Partial: native GPUI Application/App, window lifetime/screens/work area/menu state; Linux dock menu unsupported |
+| `ui/bitmap` | Ported/tested CPU pixels, stride, COW and alpha |
+| `ui/bitmap_painter` | Partial: existing tiny-skia CPU bitmap drawing/path/clip/blend; not GPUI window backdrop |
+| `ui/bitmap_private` | Ported/tested borrowed bitmap view |
+| `ui/blurred_copy` | Partial: original bounds/padding geometry, no GPUI backdrop sample API |
 | `ui/bubble_shape` | Ported/tested original arrow bounds and all FishUI grids; compositor mask still separate |
 | `ui/button` | Ported native view and event model; stock rounded corners |
-| `ui/canvas_2d` | Open: map to stock GPUI/Rust API and validate consumers; not yet declared replaced |
+| `ui/canvas_2d` | Partial: native retained commands, alpha/clip/transform, gradients, bitmap/texture and GPUI frame policy; unsupported effects explicit |
 | `ui/cell_layout` | Ported/tested row, column, grid geometry and GPUI layout |
 | `ui/check_box` | Ported checkbox, radio, group |
-| `ui/clipboard` | Open: map to stock GPUI/Rust API and validate consumers; not yet declared replaced |
+| `ui/clipboard` | Partial: native clipboard and PRIMARY text; custom MIME/file-cut not exposed by stock Wayland backend |
 | `ui/color_id` | Ported |
 | `ui/color_mixer` | Ported |
-| `ui/color_profile` | Open: port not yet completed |
+| `ui/color_profile` | Partial: native moxcms profile transform, tested Display-P3/SDR; HDR and unsupported formats documented |
 | `ui/color_provider` | Ported |
 | `ui/combo_box` | Ported native editable/non-editable select and completion; native popup limitations apply |
-| `ui/dated_icon` | Open: port not yet completed |
+| `ui/dated_icon` | Ported/tested original date/weekday rendering and native GPUI asset, using existing SVG/font libraries |
 | `ui/dialog_window` | Ported native dialogs, button actions and layouts; system compositor blur not directly verified |
-| `ui/drag` | Open: map to stock GPUI/Rust API and validate consumers; not yet declared replaced |
-| `ui/drop_down_popup` | Ported native anchored popup/dismissal and child event behavior; compositor glass not ported |
+| `ui/drag` | Partial: native GPUI external file paths and ordered MIME model; custom wire MIME not exposed |
+| `ui/drop_down_popup` | Ported native anchored popup/dismissal and original two-sided gap; compositor glass not ported |
 | `ui/editable_text` | Partial: native single-line editing model |
-| `ui/embedded_files` | Open: port not yet completed |
-| `ui/embedded_gpu` | Open: compositor/renderer-specific compatibility requires verification |
-| `ui/embedded_gpu_private` | Open: compositor/renderer-specific compatibility requires verification |
-| `ui/embedded_host` | Open: compositor/renderer-specific compatibility requires verification |
-| `ui/embedded_platform_window` | Open: compositor/renderer-specific compatibility requires verification |
-| `ui/embedded_window` | Open: compositor/renderer-specific compatibility requires verification |
-| `ui/event` | Open: map to stock GPUI/Rust API and validate consumers; not yet declared replaced |
-| `ui/fast_blur` | Open: compositor/renderer-specific compatibility requires verification |
-| `ui/fast_blur_effect` | Open: compositor/renderer-specific compatibility requires verification |
+| `ui/embedded_files` | Ported/tested byte-exact 41 SVG and 4 SkSL assets; SkSL data not executed by GPUI |
+| `ui/embedded_gpu` | Partial: native external GPU surface and frame host model; no GLES-current-context or DMA-BUF producer/fence replacement; see native capability audit |
+| `ui/embedded_gpu_private` | Partial: Rust native embedded state instead of Skia private structures; producer-specific fences unavailable |
+| `ui/embedded_host` | Partial: original host request model and native Application embedded mode; actual host compositor not verified |
+| `ui/embedded_platform_window` | Partial: native host model and GPUI platform integration; not a second native graphics backend |
+| `ui/embedded_window` | Partial: original window/frame model + available GPUI embedded APIs; external host/device visual test pending |
+| `ui/event` | Ported/tested native GPUI pointer/key/scroll data and device semantics |
+| `ui/fast_blur` | Partial: original blur weights/padding math; no native GPUI pixel/backdrop filter implementation |
+| `ui/fast_blur_effect` | Partial: original effect parameters/model, no new shader |
 | `ui/file_chooser` | Partial: native GPUI prompts, optional real Linux portal compile; chosen filter and early cancellation gaps |
-| `ui/file_drop_area` | Open: port not yet completed |
-| `ui/font_fallback` | Open: map to stock GPUI/Rust API and validate consumers; not yet declared replaced |
-| `ui/font_file` | Open: map to stock GPUI/Rust API and validate consumers; not yet declared replaced |
-| `ui/frame_client` | Open: map to stock GPUI/Rust API and validate consumers; not yet declared replaced |
-| `ui/frame_submission` | Open: map to stock GPUI/Rust API and validate consumers; not yet declared replaced |
-| `ui/frame_submission_private` | Open: map to stock GPUI/Rust API and validate consumers; not yet declared replaced |
+| `ui/file_drop_area` | Ported/tested native GPUI external file drop routing and filters |
+| `ui/font_fallback` | Ported/tested native font-family/charset fallback and cache; GPUI shapes actual glyphs |
+| `ui/font_file` | Ported/tested native Linux Fontconfig installed font metadata, styles and original font metrics fixtures |
+| `ui/frame_client` | Partial: native GPUI frame scheduling and simulated native frame delivery tested; real compositor not verified |
+| `ui/frame_submission` | Partial: original frame and damage model; native attachment where available; host GLES fence unavailable |
+| `ui/frame_submission_private` | Partial: native retained submission model, no custom GPU framebuffer |
 | `ui/geometry` | Ported (logical/device geometry and ARGB/HSV) |
-| `ui/geometry_conversions` | Open: map to stock GPUI/Rust API and validate consumers; not yet declared replaced |
-| `ui/gif_decoder` | Open: port not yet completed |
-| `ui/glyph_run` | Open: map to stock GPUI/Rust API and validate consumers; not yet declared replaced |
-| `ui/header_backdrop` | Open: compositor/renderer-specific compatibility requires verification |
+| `ui/geometry_conversions` | Ported/tested conversions to native GPUI coordinates |
+| `ui/gif_decoder` | Ported/tested frame composition using existing codec |
+| `ui/glyph_run` | Partial: native GPUI shaped glyph geometry; stretch/rotation adapter incomplete |
+| `ui/header_backdrop` | Partial: original region/fade/cache/tint model tested; GPUI lacks native backdrop sampler, explicit unsupported result |
 | `ui/header_button` | Ported native view; original glyph and interaction tested |
 | `ui/header_button_group` | Ported native group and geometry |
-| `ui/icon` | Partial: bundled and registered glyphs, freedesktop theme lookup; original custom rendering not replicated |
-| `ui/icon_image` | Partial: native image/SVG support; remaining original bitmap-specific behavior to verify |
-| `ui/icon_loader` | Partial: shared native theme path lookup and original fallback hierarchy |
+| `ui/icon` | Partial: bundled and registered glyphs, freedesktop lookup, color recipe and provider supersampling; original Skia sampling not replicated |
+| `ui/icon_image` | Partial: native provider cache, fill layout and device sprite placement verified at 1×/2×; exact Skia fractional placement unavailable |
+| `ui/icon_loader` | Ported/tested theme lookup, GTK cache validation, size/plate/tint, native asset preload and fallback; unsupported codec differences documented |
 | `ui/image` | Ported/tested ARGB image and PNG roundtrip; stock codecs |
-| `ui/image_decoder` | Open: port not yet completed |
-| `ui/image_formats` | Partial: GPUI/image-rs codecs and original XBM/ICNS helpers; unsupported formats documented |
-| `ui/image_info` | Partial: native headers/metadata for supported image formats |
+| `ui/image_decoder` | Partial: original partial-file formats and image-rs codecs; unsupported HEIF/JXL/etc documented |
+| `ui/image_formats` | Partial: native codecs plus original partial PNM/TGA/XBM/ICNS helpers; unsupported codecs documented |
+| `ui/image_info` | Partial: native headers/metadata, original bounded partial JPEG/SVGZ recognition; remaining codecs documented |
 | `ui/image_view` | Ported native file asset, status, DPR, four fill modes and LRU replacement; supported codec differences documented |
-| `ui/keys` | Open: map to stock GPUI/Rust API and validate consumers; not yet declared replaced |
+| `ui/keys` | Ported/tested GPUI key conversions |
 | `ui/label` | Partial: native styled text, elision and layout; no exact Skia raster/line ink or link hit testing |
-| `ui/layer` | Open: map to stock GPUI/Rust API and validate consumers; not yet declared replaced |
+| `ui/layer` | Partial: native GPUI cached entity/layers; custom backdrop sampling not exposed |
 | `ui/layout` | Ported/tested original box/grid measurements with native element layout |
-| `ui/line_break_unicode` | Open: port not yet completed |
+| `ui/line_break_unicode` | Ported/tested original Unicode line-break semantics via shared line-break implementation |
 | `ui/line_breaks` | Ported/tested original UTF-16 pair table against 14 fixtures |
 | `ui/list_view` | Ported native virtualization and tested entity reuse |
-| `ui/masked_layer` | Open: port not yet completed |
-| `ui/menu` | Partial: native menu, submenu, keyboard/typeahead and action state tested; shaped glass/arrow and touch edge scroll pending |
-| `ui/multi_effect_blur` | Open: compositor/renderer-specific compatibility requires verification |
+| `ui/masked_layer` | Partial: native supported path/crop/mask geometry; exact Skia masks unavailable |
+| `ui/menu` | Partial: native arrow path, positioning, touch hold-slide-release, edge auto-scroll and selection tested; actual compositor glass unverified |
+| `ui/multi_effect_blur` | Partial: original pyramid geometry, no native pixel effect |
 | `ui/navigation_buttons` | Ported original visibility/ordering and native input |
-| `ui/outer_shadow_private` | Open: port not yet completed |
-| `ui/painter` | Open: map to stock GPUI/Rust API and validate consumers; not yet declared replaced |
+| `ui/outer_shadow_private` | Partial: native outer-only rectangular shadow through disjoint GPUI masks; rounded inverse unsupported |
+| `ui/painter` | Partial: native path/quad/image/gradient/shadow/clip and transforms; unavailable backdrop read/advanced blend documented |
 | `ui/path` | Partial: original path geometry/native GPUI PathBuilder; Skia boolean PathOps not emulated |
-| `ui/path_private` | Open: map to stock GPUI/Rust API and validate consumers; not yet declared replaced |
-| `ui/platform_window` | Open: map to stock GPUI/Rust API and validate consumers; not yet declared replaced |
-| `ui/popup_glass` | Open: compositor/renderer-specific compatibility requires verification |
-| `ui/progress_bar` | Ported determinate/indeterminate; separate busy indicator not yet |
-| `ui/raster_image` | Open: port not yet completed |
+| `ui/path_private` | Partial: editable kurbo verb round-trip, native transformed paths and original rounded-path recognition; opaque GPUI tessellation cannot reverse to editable verbs |
+| `ui/platform_window` | Partial: native GPUI window/display handles, state and bounds |
+| `ui/popup_glass` | Partial: original GlassMaterial semantics; no separate material handle for deferred GPUI popup |
+| `ui/progress_bar` | Ported/tested determinate/indeterminate progress and original BusyIndicator through native SVG rotation and frame clock |
+| `ui/raster_image` | Ported/tested native shared RenderImage texture and sizes |
 | `ui/round_image_button` | Ported native icon/image button and pointer behavior |
 | `ui/rounded_path` | Ported/tested original curve geometry with native GPUI path |
 | `ui/rounded_shape` | Partial: original geometry and native quad/path; no exact optical inset raster parity |
 | `ui/row_combo_box` | Ported native selection and row interaction; popup limitations apply |
 | `ui/scroll_bar` | Ported overlay thumb geometry and interaction |
-| `ui/scroll_view` | Partial: GPUI ScrollHandle-backed viewport, omits Cutefish-specific kinetics |
-| `ui/scroller` | Open: port not yet completed |
+| `ui/scroll_view` | Ported native ScrollHandle, original kinetics, elastic overshoot, paging, hitboxes; touchscreen momentum differences documented |
+| `ui/scroller` | Ported/tested original flick, spring, resampling, paging and native wheel/touchpad routing; touchscreen momentum differences documented |
 | `ui/search_field` | Partial: single-line native search and icons |
 | `ui/segmented_control` | Ported segmented and TabBar variants |
 | `ui/shortcut_convention` | Ported pure model and optional D-Bus watcher; external keyboard service not yet tested |
 | `ui/sidebar_divider` | Ported native drag and layout |
 | `ui/slider` | Partial: native input/drag, snap, ticks; touch arbitration gap |
 | `ui/smooth_rectangle` | Ported/tested original curvature geometry |
-| `ui/status_item` | Open: port not yet completed |
+| `ui/status_item` | Partial: original protocol and data model, native assigned surface role not available through GPUI |
 | `ui/styled_label` | Ported/tested styled label model |
-| `ui/subsurface` | Open: map to stock GPUI/Rust API and validate consumers; not yet declared replaced |
+| `ui/subsurface` | Partial: stock GPUI native/external GPU surfaces; below-base and role semantics explicitly unavailable |
 | `ui/surrounding_text` | Ported/tested bounded text and UTF-8/UTF-16 boundaries |
 | `ui/switch` | Ported native switch |
-| `ui/test_driver` | Open: map to stock GPUI/Rust API and validate consumers; not yet declared replaced |
-| `ui/test_input` | Open: map to stock GPUI/Rust API and validate consumers; not yet declared replaced |
-| `ui/text_area` | Partial: native multiline view, IME, editing, wrap, height and navigation tested; popup/outer autoscroll and IME hints not yet |
-| `ui/text_configuration` | Open: port not yet completed |
-| `ui/text_context` | Open: map to stock GPUI/Rust API and validate consumers; not yet declared replaced |
-| `ui/text_field` | Partial: native single-line UI, IME adapter; context popup and hints not yet |
-| `ui/text_layout` | Open: map to stock GPUI/Rust API and validate consumers; not yet declared replaced |
+| `ui/test_driver` | Partial: native entity test helper API; unsupported external compositor introspection documented |
+| `ui/test_input` | Partial: GPUI TestApp native input helpers; raw evdev/compositor injection unavailable |
+| `ui/text_area` | Partial: native multiline view, IME, editing, wrap, caret bounds and navigation; context popup/outside autoscroll and exact native hints remain |
+| `ui/text_configuration` | Ported native configuration/locale rules |
+| `ui/text_context` | Partial: GPUI native text, Fontconfig and face metrics; original glyph rasterization not identical |
+| `ui/text_field` | Partial: native single-line UI, IME, privacy and available native hints; context menu and exact Wayland configuration remaining |
+| `ui/text_layout` | Partial: GPUI native paragraph, styles, line positions, cursor geometry; no exact Skia glyph pixels |
 | `ui/text_lines` | Partial: line geometry using native GPUI shaping; no Skia-identical rendering |
-| `ui/theme` | Partial: palette/metrics and GPUI application state; desktop appearance integration not yet |
-| `ui/thumbnail_cache` | Open: port not yet completed |
+| `ui/theme` | Partial: palette/metrics and GPUI application state, optional original D-Bus AppearanceWatcher; external desktop service not verified |
+| `ui/thumbnail_cache` | Ported/tested native ImageView integration and Freedesktop PNG cache including HiDPI |
 | `ui/toast` | Ported native stack/timing/one-shot actions |
 | `ui/toggle_control` | Ported; native GPUI input |
 | `ui/toolkit_colors` | Ported, all 150 palette values match C++ |
-| `ui/touch` | Open: map to stock GPUI/Rust API and validate consumers; not yet declared replaced |
+| `ui/touch` | Partial: native tap/long-press/pinch semantics; low-level device synthesis unavailable |
 | `ui/translation` | Ported gettext native binding; original 23 catalogs |
-| `ui/trusted_connection` | Open: compositor/renderer-specific compatibility requires verification |
-| `ui/view` | Open: map to stock GPUI/Rust API and validate consumers; not yet declared replaced |
-| `ui/view_underlay` | Open: compositor/renderer-specific compatibility requires verification |
-| `ui/window` | Open: map to stock GPUI/Rust API and validate consumers; not yet declared replaced |
-| `ui/window_backdrop_private` | Open: compositor/renderer-specific compatibility requires verification |
+| `ui/trusted_connection` | Partial: original granted session fd and output-only safety; native custom surface role remains open |
+| `ui/view` | Partial: native child entities, hitboxes, focus, input and stock EntityInputHandler route; original subtree raster capture not emulated |
+| `ui/view_underlay` | Partial: native scoped geometry/clipping; compositor effects not replicated |
+| `ui/window` | Partial: native GPUI toplevel, options, restore, popup/grab and callbacks; compositor-specific roles/backdrop open |
+| `ui/window_backdrop_private` | Partial: exact standard/custom blur parameters sent through optional protocol adapter, not a custom pixel renderer |
 | `ui/window_controls` | Partial: native GPUI window requests, compositor behavior not verified; exact optical rim and bitmap export not ported |
 | `ui/window_header` | Partial: native layout/interaction; compositor-specific behavior unverified |
 | `ui/window_tab_bar` | Partial: native strip, reorder, close, rename, overflow and drag feedback tested; cross-window document transfer needs application/compositor adapter |
@@ -172,20 +172,20 @@ Modules already covered by GPUI/Rust do not need a second implementation. Preser
 
 | Upstream module | Status |
 | --- | --- |
-| `gpu/egl_context` | Open: map to stock GPUI/Rust API and validate consumers; not yet declared replaced |
-| `gpu/gl_interface` | Open: map to stock GPUI/Rust API and validate consumers; not yet declared replaced |
-| `gpu/program_cache` | Open: map to stock GPUI/Rust API and validate consumers; not yet declared replaced |
+| `gpu/egl_context` | Partial: replaced native window/device lifetime with GPUI WGPU; foreign GLES current-context contract unavailable (wayland-native.md) |
+| `gpu/gl_interface` | Partial: GPUI native renderer replaces public GL calls; GLES extension and state ownership not exposed |
+| `gpu/program_cache` | Partial: GPUI owns its WGPU pipeline; no public GL program-binary cache equivalent |
 
 ### wayland
 
 | Upstream module | Status |
 | --- | --- |
-| `wayland/connection` | Open: map to stock GPUI/Rust API and validate consumers; not yet declared replaced |
-| `wayland/data_device` | Open: map to stock GPUI/Rust API and validate consumers; not yet declared replaced |
-| `wayland/keyboard` | Open: map to stock GPUI/Rust API and validate consumers; not yet declared replaced |
-| `wayland/main_menu` | Open: compositor/renderer-specific compatibility requires verification |
-| `wayland/primary_selection` | Open: map to stock GPUI/Rust API and validate consumers; not yet declared replaced |
-| `wayland/selection` | Open: map to stock GPUI/Rust API and validate consumers; not yet declared replaced |
-| `wayland/shell_surface` | Open: compositor/renderer-specific compatibility requires verification |
-| `wayland/text_input` | Open: map to stock GPUI/Rust API and validate consumers; not yet declared replaced |
-| `wayland/wayland_window` | Open: map to stock GPUI/Rust API and validate consumers; not yet declared replaced |
+| `wayland/connection` | Partial: existing GPUI borrowed display/surface and guest event queue; no duplicate display connection |
+| `wayland/data_device` | Partial: real GPUI file-drop data and drag routing tested; raw MIME/action/serial negotiation unavailable |
+| `wayland/keyboard` | Ported/tested GPUI key, repeat, release, and modifier events; raw compositor/evdev serials not exposed |
+| `wayland/main_menu` | Partial: original mirror/protocol model and row actions; GPUI xdg_toplevel/native lifetime restrictions documented |
+| `wayland/primary_selection` | Partial: real native GPUI primary text route and alias model; no explicit wire unown or arbitrary offers |
+| `wayland/selection` | Partial: GPUI native text clipboard/fresh reads and alias model; arbitrary wire MIME not exposed |
+| `wayland/shell_surface` | Partial: exact configure/ack, placement and hints semantics; no GPUI role reassignment |
+| `wayland/text_input` | Partial: actual GPUI focused IME, surrounding-text privacy and representable hints; Wayland purpose/serial/hints limitations documented |
+| `wayland/wayland_window` | Partial: native GPUI current window/state/role adapters tested; special assigned Wayland roles remain unavailable |

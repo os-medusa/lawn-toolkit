@@ -36,11 +36,11 @@ pub const fn image_mime_types() -> &'static [&'static str] {
         "image/tiff",
         "image/vnd.microsoft.icon",
         "image/x-tga",
-        "image/x-xbitmap",
-        "image/x-icns",
         "image/x-portable-pixmap",
         "image/x-portable-graymap",
         "image/x-portable-bitmap",
+        "image/x-xbitmap",
+        "image/x-icns",
     ]
 }
 #[cfg(feature = "gpui-fast")]
@@ -95,6 +95,45 @@ fn png(p: &[u8]) -> Option<ImageInfo> {
             _ => {}
         }
         at += 12 + be32(chunk) as usize;
+    }
+    Some(i)
+}
+// The upstream reads only the first 256 KiB and does not require scan
+// data, Huffman tables or a complete file. Reuse image-rs' EXIF parser but
+// keep the original start-of-frame traversal and readability semantics.
+fn jpeg(p: &[u8]) -> Option<ImageInfo> {
+    if p.len() < 4 || !p.starts_with(b"\xff\xd8") {
+        return None;
+    }
+    let mut i = picture(0, 0);
+    let mut orientation = 1;
+    let mut at = 2;
+    while let Some(header) = p.get(at..at + 4) {
+        if header[0] != 0xff || header[1] == 0xff {
+            at += 1;
+            continue;
+        }
+        let marker = header[1];
+        let length = u16::from_be_bytes([header[2], header[3]]) as usize;
+        if marker == 0xe1 {
+            let end = (at + 2 + length).max(at + 4).min(p.len());
+            orientation = p[at + 4..end]
+                .strip_prefix(b"Exif\0\0")
+                .and_then(image::metadata::Orientation::from_exif_chunk)
+                .map_or(1, |o| o.to_exif());
+        }
+        // Start-of-frame markers, not DHT, JPG or DAC.
+        if (0xc0..=0xcf).contains(&marker) && !matches!(marker, 0xc4 | 0xc8 | 0xcc) {
+            if let Some(frame) = p.get(at..at + 9) {
+                i.height = u16::from_be_bytes([frame[5], frame[6]]).into();
+                i.width = u16::from_be_bytes([frame[7], frame[8]]).into();
+                if (5..=8).contains(&orientation) {
+                    std::mem::swap(&mut i.width, &mut i.height);
+                }
+            }
+            break;
+        }
+        at += 2 + length;
     }
     Some(i)
 }
@@ -255,15 +294,7 @@ fn read(path: &Path, mime: &str) -> Option<ImageInfo> {
         return Some(picture(w, h));
     }
     if mime == "image/jpeg" {
-        use image::ImageDecoder;
-        let mut d = ImageReader::with_format(BufReader::new(f), ImageFormat::Jpeg)
-            .into_decoder()
-            .ok()?;
-        let (mut w, mut h) = d.dimensions();
-        if (5..=8).contains(&d.orientation().ok()?.to_exif()) {
-            std::mem::swap(&mut w, &mut h);
-        }
-        return Some(picture(w, h));
+        return jpeg(&read_head(f, 256 * 1024)?);
     }
     if mime == "image/x-icns" {
         let bytes = read_head(f, 64 * 1024 * 1024 + 1)?;
@@ -276,9 +307,17 @@ fn read(path: &Path, mime: &str) -> Option<ImageInfo> {
     match mime {
         "image/png" | "image/apng" => png(&p),
         "image/svg+xml" => svg(&p),
-        "image/svg+xml-compressed" => svg(&read_head(flate2::read::GzDecoder::new(&p[..]), 65536)?),
+        "image/svg+xml-compressed" => {
+            // Metadata uses the decompressed prefix even when the original
+            // compressed prefix does not contain the complete gzip stream.
+            let mut plain = Vec::new();
+            let _ = flate2::read::GzDecoder::new(&p[..])
+                .take(65536)
+                .read_to_end(&mut plain);
+            svg(&plain)
+        }
         "image/x-xbitmap" => {
-            let (w, h) = super::image_formats::xbm_size(&p);
+            let (w, h) = super::image_formats::xbm_size(&p[..p.len().min(1024)]);
             (w > 0 && h > 0).then(|| picture(w, h))
         }
         "image/webp" => webp(&p),
