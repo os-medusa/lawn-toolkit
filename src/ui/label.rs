@@ -269,6 +269,14 @@ mod native {
         }
         /// Measure the natural text using the same native shaper as rendering.
         pub fn size_hint(&self, window: &Window, cx: &App) -> SizeF {
+            self.measure(None, window, cx)
+        }
+        /// Height of the same paragraph when laid out at the supplied width.
+        pub fn height_for_width(&self, width: f64, window: &Window, cx: &App) -> f64 {
+            self.measure(self.wrap.then_some(px(width.max(1.) as f32)), window, cx)
+                .height
+        }
+        fn measure(&self, width: Option<gpui::Pixels>, window: &Window, cx: &App) -> SizeF {
             let provider = ColorProvider::current(cx);
             let theme = provider.theme();
             let font = self.font(theme);
@@ -279,8 +287,8 @@ mod native {
                 SharedString::from(text.to_owned()),
                 px(self.pixel_size(theme) as f32),
                 &runs,
-                None,
-                None,
+                width,
+                (self.wrap && self.maximum_line_count > 0).then_some(self.maximum_line_count),
             );
             let mut size = SizeF {
                 width: 0.0,
@@ -289,7 +297,7 @@ mod native {
             if let Ok(lines) = shaped {
                 for line in &lines {
                     size.width = size.width.max(f64::from(f32::from(line.width())));
-                    size.height += f64::from(f32::from(line_height));
+                    size.height += f64::from(f32::from(line.size(line_height).height));
                 }
                 if !lines.is_empty() {
                     return size;

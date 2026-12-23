@@ -1,0 +1,8 @@
+[package]
+name = "lawn-locale-icu"
+version = "0.1.0"
+edition = "2024"
+license = "BSD-3-Clause"
+publish = false
+[build-dependencies]
+pkg-config = "0.3"

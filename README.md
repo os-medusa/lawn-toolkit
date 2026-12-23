@@ -27,7 +27,9 @@ Reference revision: [b7f50cfaec9c6a78c5591e34afbeadcead5c2765](https://github.co
 | ui/menu, combo_box, row_combo_box, drop_down_popup | Native menus, selections, dropdowns and editable completion; shaped compositor glass and arrow still open |
 | ui/image, image_info, image_view, animated_image, zoomable_image_view, icon | Native images, animation, zoom and theme lookup; see [images.md](docs/images.md) for codec and rendering limitations |
 | ui/list_view, cell_layout | Native virtualized lists and cell layouts |
-| base | 19 utilities ported; see base-port.md |
+| base | Core desktop utilities, Linux processes/event loop/inotify, settings, MIME registry, locale and gettext; see [base-port.md](docs/base-port.md) and [system-port.md](docs/system-port.md) |
+| ui/animation, layout, path, rounded/bubble shapes | Native GPUI math/geometry and animation; stock rendering, documented Skia differences |
+| ui/dialog_window, about_dialog, toast, file_chooser | Native GPUI dialogs and optional Linux portal; see [dialogs.md](docs/dialogs.md) |
 | Other views and controls, shell surfaces and compositor protocols | Open in [full source inventory](docs/port-status.md) |
 | Font reload, settings and cross-thread icon theme access | Not ported yet |
 
@@ -48,7 +50,7 @@ The original C++ color calculations and provider produced the 150 ARGB values
 The Rust regression test compares every value exactly, including alpha.
 The default feature enables GPUI Fast's native color conversion and application
 theme state and controls; no-default-features runs model/geometry tests without GPUI.
-The optional gpui-test-support feature enables actual GPUI test-window input and rendering tests. They use GPUI's test platform; native Wayland compositor appearance is not covered.
+The optional gpui-test-support feature enables actual GPUI test-window input and rendering tests. The test harness groups modules into model_suite and gpui_suite to avoid linking GPUI for every source test file; use test name filters to run specific modules. i18n_test remains separate for isolated gettext subprocess verification. They use GPUI's test platform; native Wayland compositor appearance is not covered.
 
 See [all upstream module coverage](docs/port-status.md), [base utilities](docs/base-port.md), [segmented controls](docs/segmented-controls.md), [scrolling](docs/scrolling.md) and [text fields](docs/text-fields.md) for module usage and known gaps. The source module notes identify further differences from Cutefish. The port uses ICU segmentation for grapheme and word boundaries.
 

@@ -21,3 +21,27 @@ pub mod transform;
 pub mod url;
 pub mod uuid;
 pub mod weak_ptr;
+
+pub mod application_bundle;
+pub mod collator;
+pub mod event_loop;
+pub mod file_watcher;
+pub mod i18n;
+pub mod local_socket;
+pub mod locale;
+pub mod logging;
+pub mod mime_database;
+pub mod mime_detection;
+pub mod process;
+pub mod session_language;
+pub mod settings;
+pub mod thread_pool;
+pub mod timer;
+pub mod uniform_types;
+
+pub mod application_registry;
+#[cfg(feature = "dbus")]
+pub mod dbus;
+#[cfg(feature = "dbus")]
+pub mod dbus_types;
+pub mod mime_apps;

@@ -1,8 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
 // SPDX-License-Identifier: BSD-3-Clause
 
-//! Application desktop entries. Parsing takes the session language explicitly:
-//! the implicit Settings/Locale lookup is a separate dependency of the desktop shell.
+//! Application desktop entries with session-language lookup.
 use std::collections::BTreeMap;
 type Values = BTreeMap<String, String>;
 #[derive(Clone, Default, Debug, PartialEq, Eq)]
@@ -189,6 +188,18 @@ fn tokenize(exec: &str) -> Vec<String> {
 }
 impl DesktopEntry {
     /// Original compatibility desktop. Pass ["Lawn"] to should_show_in for a Lawn session.
+    pub fn display_language() -> String {
+        let s = super::settings::Settings::new(super::paths::cutefish_config("services"))
+            .string_value("Language/language", "");
+        if s.is_empty() {
+            super::locale::Locale::system_language()
+        } else {
+            s.replace('-', "_")
+        }
+    }
+    pub fn parse(id: &str, path: &str, contents: &str) -> Option<Self> {
+        Self::parse_in_language(id, path, contents, "")
+    }
     pub fn current_desktops() -> [&'static str; 1] {
         ["Cutefish"]
     }
@@ -267,6 +278,13 @@ impl DesktopEntry {
     }
     /// Caller supplies the current language; an empty language uses the unlocalized keys.
     pub fn parse_in_language(id: &str, path: &str, contents: &str, language: &str) -> Option<Self> {
+        let display;
+        let language = if language.is_empty() {
+            display = Self::display_language();
+            &display
+        } else {
+            language
+        };
         let langs = locale_candidates(language);
         let mut entry = Self {
             id: id.into(),

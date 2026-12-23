@@ -61,3 +61,19 @@ pub mod window_controls;
 #[cfg(feature = "gpui-fast")]
 pub mod window_header;
 pub mod zoomable_image_view;
+
+pub mod animation;
+pub mod bubble_shape;
+pub mod layout;
+pub mod path;
+pub mod rounded_path;
+pub mod rounded_shape;
+pub mod smooth_rectangle;
+pub mod translation;
+
+pub mod about_dialog;
+#[cfg(feature = "dbus")]
+pub mod appearance;
+pub mod dialog_window;
+pub mod file_chooser;
+pub mod toast;

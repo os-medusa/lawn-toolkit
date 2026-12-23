@@ -1,0 +1,385 @@
+// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
+// SPDX-License-Identifier: BSD-3-Clause
+
+//! Filename globs and binary magic rules loaded from the shared MIME database;
+//! the public file entry point reads at most 16 KiB and is meant for a worker thread.
+use super::mime_database::{self as mime, Database, add};
+use std::{
+    collections::HashMap,
+    ffi::{CString, OsStr},
+    fs,
+    io::Read,
+    os::unix::{ffi::OsStrExt, fs::FileTypeExt},
+    path::{Path, PathBuf},
+    sync::OnceLock,
+};
+const DEFAULT: &str = "application/octet-stream";
+const EMPTY: &str = "application/x-zerosize";
+struct Glob {
+    weight: i32,
+    ty: String,
+    pattern: CString,
+    case_sensitive: bool,
+    wild: bool,
+}
+struct Rule {
+    indent: usize,
+    offset: usize,
+    value: Vec<u8>,
+    mask: Vec<u8>,
+    range: usize,
+}
+struct Section {
+    priority: i32,
+    ty: String,
+    rules: Vec<Rule>,
+}
+#[derive(Default)]
+pub struct Detection {
+    globs: Vec<Glob>,
+    magic: Vec<Section>,
+    icons: HashMap<String, String>,
+    generic: HashMap<String, String>,
+}
+#[derive(Default)]
+struct Matches {
+    best: Vec<String>,
+    all: Vec<String>,
+    weight: i32,
+    len: usize,
+}
+fn atoi(s: &str) -> i32 {
+    let s = s.trim_start();
+    let n = usize::from(s.starts_with(['-', '+']));
+    let n = n + s[n..].bytes().take_while(u8::is_ascii_digit).count();
+    s[..n].parse().unwrap_or(0)
+}
+fn take<'a>(b: &mut &'a [u8], n: usize) -> Option<&'a [u8]> {
+    let (head, tail) = b.split_at_checked(n)?;
+    *b = tail;
+    Some(head)
+}
+fn digits(b: &mut &[u8]) -> usize {
+    let mut n = 0usize;
+    while let Some((&c, r)) = b.split_first() {
+        if !c.is_ascii_digit() {
+            break;
+        }
+        n = n.saturating_mul(10).saturating_add(usize::from(c - b'0'));
+        *b = r
+    }
+    n
+}
+fn rule(b: &mut &[u8]) -> Option<Rule> {
+    let indent = digits(b);
+    if *b.first()? != b'>' {
+        return None;
+    }
+    *b = &b[1..];
+    let offset = digits(b);
+    let h = take(b, 3)?;
+    if h[0] != b'=' {
+        return None;
+    }
+    let n = u16::from_be_bytes([h[1], h[2]]) as usize;
+    let mut value = take(b, n)?.to_vec();
+    let (mut mask, mut word, mut range) = (vec![], 1, 1);
+    while let Some((&c, r)) = b.split_first() {
+        *b = r;
+        match c {
+            b'\n' => break,
+            b'&' => mask = take(b, n)?.to_vec(),
+            b'~' => word = digits(b),
+            b'+' => range = digits(b).max(1),
+            _ => return None,
+        }
+    }
+    if cfg!(target_endian = "little") && matches!(word, 2 | 4) && n.is_multiple_of(word) {
+        for b in [&mut value, &mut mask] {
+            for w in b.chunks_exact_mut(word) {
+                w.reverse()
+            }
+        }
+    }
+    Some(Rule {
+        indent,
+        offset,
+        value,
+        mask,
+        range,
+    })
+}
+fn magic(data: &[u8]) -> Vec<Section> {
+    let Some(mut b) = data.strip_prefix(b"MIME-Magic\0\n") else {
+        return vec![];
+    };
+    let mut sections: Vec<Section> = vec![];
+    while !b.is_empty() {
+        if b[0] == b'[' {
+            let Some(end) = b.windows(2).position(|w| w == b"]\n") else {
+                break;
+            };
+            let head = String::from_utf8_lossy(&b[1..end]);
+            let (p, t) = head.split_once(':').unwrap_or((&head, ""));
+            sections.push(Section {
+                priority: atoi(p),
+                ty: t.into(),
+                rules: vec![],
+            });
+            b = &b[end + 2..];
+            continue;
+        }
+        let start = b;
+        if let Some(r) = rule(&mut b) {
+            if let Some(section) = sections.last_mut() {
+                section.rules.push(r)
+            }
+        } else {
+            let consumed = start.len() - b.len();
+            if consumed == 0 || start[consumed - 1] != 10 {
+                if let Some(i) = b.iter().position(|&c| c == 10) {
+                    b = &b[i + 1..]
+                } else {
+                    break;
+                }
+            }
+        }
+    }
+    sections
+}
+fn matches_rule(r: &Rule, b: &[u8]) -> bool {
+    let Some(last) = b.len().checked_sub(r.value.len()) else {
+        return false;
+    };
+    let end = r.offset.saturating_add(r.range).min(last.saturating_add(1));
+    (r.offset..end).any(|i| {
+        b[i..i + r.value.len()]
+            .iter()
+            .zip(&r.value)
+            .enumerate()
+            .all(|(j, (a, v))| {
+                let m = r.mask.get(j).copied().unwrap_or(255);
+                a & m == v & m
+            })
+    })
+}
+fn matches_section(sec: &Section, b: &[u8]) -> bool {
+    let mut path: Vec<(usize, bool)> = vec![];
+    for (i, r) in sec.rules.iter().enumerate() {
+        while path.last().is_some_and(|(d, _)| *d >= r.indent) {
+            path.pop();
+        }
+        let hit = path.last().is_none_or(|(_, v)| *v) && matches_rule(r, b);
+        if hit
+            && sec
+                .rules
+                .get(i + 1)
+                .is_none_or(|child| child.indent <= r.indent)
+        {
+            return true;
+        }
+        path.push((r.indent, hit))
+    }
+    false
+}
+impl Detection {
+    pub fn load(dirs: &[PathBuf]) -> Self {
+        let mut d = Self::default();
+        for dir in dirs {
+            if let Ok(s) = fs::read_to_string(dir.join("globs2")) {
+                for l in s
+                    .split('\n')
+                    .filter(|l| !l.is_empty() && !l.starts_with('#'))
+                {
+                    let mut p = l.splitn(3, ':');
+                    let w = atoi(p.next().unwrap());
+                    let Some(ty) = p.next() else { continue };
+                    let Some(rest) = p.next() else { continue };
+                    let (pat, flags) = rest.split_once(':').unwrap_or((rest, ""));
+                    if pat == "__NOGLOBS__" {
+                        continue;
+                    }
+                    if let Ok(pattern) = CString::new(pat) {
+                        d.globs.push(Glob {
+                            weight: w,
+                            ty: ty.into(),
+                            pattern,
+                            case_sensitive: flags.contains("cs"),
+                            wild: pat.contains(['*', '?', '[']),
+                        })
+                    }
+                }
+            }
+            if let Ok(b) = fs::read(dir.join("magic")) {
+                d.magic.extend(magic(&b))
+            }
+            for (name, map) in [("icons", &mut d.icons), ("generic-icons", &mut d.generic)] {
+                if let Ok(s) = fs::read_to_string(dir.join(name)) {
+                    for (k, v) in s
+                        .split('\n')
+                        .filter(|s| !s.starts_with('#'))
+                        .filter_map(|s| s.split_once(':'))
+                    {
+                        map.entry(k.into()).or_insert_with(|| v.into());
+                    }
+                }
+            }
+        }
+        d
+    }
+    fn sniff(&self, b: &[u8]) -> Option<&str> {
+        let mut best = 0;
+        let mut ty = None;
+        for sec in &self.magic {
+            if sec.priority > best && matches_section(sec, b) {
+                best = sec.priority;
+                ty = Some(sec.ty.as_str())
+            }
+        }
+        ty.filter(|s| !s.is_empty())
+    }
+    fn match_globs(&self, n: &OsStr) -> Matches {
+        let mut m = Matches::default();
+        let Ok(name) = CString::new(n.as_bytes()) else {
+            return m;
+        };
+        let low = CString::new(n.as_bytes().to_ascii_lowercase()).unwrap();
+        for g in &self.globs {
+            let n = if g.case_sensitive { &name } else { &low };
+            let hit = if !g.wild {
+                n == &g.pattern
+            } else {
+                // SAFETY: both NUL-terminated strings live throughout this read-only POSIX match.
+                unsafe { libc::fnmatch(g.pattern.as_ptr(), n.as_ptr(), 0) == 0 }
+            };
+            if !hit {
+                continue;
+            }
+            add(&mut m.all, &g.ty);
+            let len = g.pattern.as_bytes().len();
+            if g.weight < m.weight {
+                continue;
+            }
+            if g.weight > m.weight {
+                m.best.clear();
+                m.weight = g.weight;
+                m.len = 0
+            }
+            if len < m.len {
+                continue;
+            }
+            if len > m.len {
+                m.best.clear();
+                m.len = len
+            }
+            add(&mut m.best, &g.ty);
+        }
+        m
+    }
+    pub fn type_for_data(&self, b: &[u8]) -> String {
+        if b.is_empty() {
+            EMPTY.into()
+        } else if let Some(t) = self.sniff(b) {
+            t.into()
+        } else if b.starts_with(&[255, 254])
+            || b.starts_with(&[254, 255])
+            || b.iter()
+                .take(128)
+                .all(|&c| c >= 32 || matches!(c, 9 | 10 | 13))
+        {
+            "text/plain".into()
+        } else {
+            DEFAULT.into()
+        }
+    }
+    pub fn type_for_file_name(&self, n: impl AsRef<OsStr>) -> String {
+        self.match_globs(n.as_ref())
+            .best
+            .into_iter()
+            .min()
+            .unwrap_or_else(|| DEFAULT.into())
+    }
+    pub fn type_for_file(&self, p: impl AsRef<Path>, db: &Database) -> String {
+        let p = p.as_ref();
+        if let Ok(m) = fs::metadata(p) {
+            let t = m.file_type();
+            for (hit, n) in [
+                (t.is_dir(), "directory"),
+                (t.is_char_device(), "chardevice"),
+                (t.is_block_device(), "blockdevice"),
+                (t.is_fifo(), "fifo"),
+                (t.is_socket(), "socket"),
+            ] {
+                if hit {
+                    return format!("inode/{n}");
+                }
+            }
+        }
+        let m = self.match_globs(p.file_name().unwrap_or_default());
+        if m.all.len() == 1 {
+            return m.all[0].clone();
+        }
+        let mut b = vec![];
+        let readable = if let Ok(f) = fs::File::open(p) {
+            let _ = f.take(16384).read_to_end(&mut b);
+            true
+        } else {
+            false
+        };
+        if readable
+            && !b.is_empty()
+            && let Some(t) = self.sniff(&b)
+        {
+            if m.best.iter().any(|s| s == t) {
+                return t.into();
+            }
+            if let Some(v) = m.all.iter().find(|s| db.inherits(s, t)) {
+                return v.clone();
+            }
+            if m.all.is_empty() {
+                return t.into();
+            }
+        }
+        if m.all.len() > 1 {
+            return m.best.into_iter().min().unwrap_or_else(|| DEFAULT.into());
+        }
+        if readable {
+            self.type_for_data(&b)
+        } else {
+            DEFAULT.into()
+        }
+    }
+    pub fn icon_name(&self, t: &str, db: &Database) -> String {
+        let n = db.canonical_name(t).unwrap_or(t);
+        self.icons
+            .get(n)
+            .cloned()
+            .unwrap_or_else(|| n.replace('/', "-"))
+    }
+    pub fn generic_icon_name(&self, t: &str, db: &Database) -> String {
+        let n = db.canonical_name(t).unwrap_or(t);
+        self.generic
+            .get(n)
+            .cloned()
+            .unwrap_or_else(|| format!("{}-x-generic", n.split('/').next().unwrap()))
+    }
+}
+fn detection() -> &'static Detection {
+    static D: OnceLock<Detection> = OnceLock::new();
+    D.get_or_init(|| Detection::load(&mime::directories()))
+}
+pub fn type_for_file(p: impl AsRef<Path>) -> String {
+    detection().type_for_file(p, mime::database())
+}
+pub fn type_for_file_name(p: impl AsRef<OsStr>) -> String {
+    detection().type_for_file_name(p)
+}
+pub fn type_for_data(b: &[u8]) -> String {
+    detection().type_for_data(b)
+}
+pub fn icon_name(t: &str) -> String {
+    detection().icon_name(t, mime::database())
+}
+pub fn generic_icon_name(t: &str) -> String {
+    detection().generic_icon_name(t, mime::database())
+}

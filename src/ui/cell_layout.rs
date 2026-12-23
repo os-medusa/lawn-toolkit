@@ -14,6 +14,8 @@ pub enum Alignment {
 }
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct LayoutHints {
+    pub stretch: f64,
+    pub alignment: Alignment,
     pub fill_width: bool,
     pub fill_height: bool,
     pub preferred_width: f64,
@@ -31,6 +33,8 @@ pub struct LayoutHints {
 impl Default for LayoutHints {
     fn default() -> Self {
         Self {
+            stretch: 1.,
+            alignment: Alignment::Default,
             fill_width: false,
             fill_height: false,
             preferred_width: -1.,
@@ -586,6 +590,22 @@ impl CellLayout {
 mod native {
     use super::*;
     use gpui::{prelude::*, *};
+    impl Cell {
+        pub(crate) fn placed_element(&self, r: RectF, w: &mut Window, cx: &mut App) -> Div {
+            let mut slot = div()
+                .absolute()
+                .left(px(r.x as f32))
+                .top(px(r.y as f32))
+                .w(px(r.width as f32))
+                .h(px(r.height as f32));
+            if let CellContent::Layout(inner) = &self.content {
+                slot = slot.child(inner.tree(r.size(), w, cx));
+            } else if let Some(build) = &self.view {
+                slot = slot.child(build(w, cx));
+            }
+            slot
+        }
+    }
     impl CellLayout {
         fn tree(&self, size: SizeF, w: &mut Window, cx: &mut App) -> Div {
             let mut root = div().relative().size_full();
@@ -593,17 +613,7 @@ mod native {
                 let Some(r) = r else {
                     continue;
                 };
-                let mut slot = div()
-                    .absolute()
-                    .left(px(r.x as f32))
-                    .top(px(r.y as f32))
-                    .w(px(r.width as f32))
-                    .h(px(r.height as f32));
-                if let CellContent::Layout(inner) = &cell.content {
-                    slot = slot.child(inner.tree(r.size(), w, cx));
-                } else if let Some(build) = &cell.view {
-                    slot = slot.child(build(w, cx));
-                }
+                let slot = cell.placed_element(r, w, cx);
                 root = root.child(slot);
             }
             root
