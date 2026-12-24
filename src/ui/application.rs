@@ -116,6 +116,18 @@ mod native {
         ) -> Subscription {
             cx.observe_displays(callback)
         }
+        /// The original Cutefish menu model, shared by the app and its ordinary windows.
+        pub fn set_main_menu_model(
+            menu: Option<std::rc::Rc<std::cell::RefCell<crate::ui::menu::Menu>>>,
+            cx: &mut App,
+        ) {
+            super::super::window_menu::set_app_menu(menu, cx);
+        }
+        pub fn main_menu_model(
+            cx: &App,
+        ) -> Option<std::rc::Rc<std::cell::RefCell<crate::ui::menu::Menu>>> {
+            super::super::window_menu::app_menu(cx)
+        }
         pub fn set_main_menu(cx: &App, menus: impl IntoIterator<Item = Menu>) {
             cx.set_menus(menus)
         }

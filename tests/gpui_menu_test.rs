@@ -400,3 +400,32 @@ fn native_touch_hold_slides_to_a_row_and_release_chooses_it() {
     win.draw();
     assert_eq!(chosen.get(), 1);
 }
+
+#[test]
+fn window_menu_inherits_application_and_can_override() {
+    use lawn_toolkit::ui::{application::Application, window_menu::WindowMenu};
+    struct Root {
+        binding: WindowMenu,
+    }
+    impl Render for Root {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+        }
+    }
+    let mut app = setup();
+    let default = Rc::new(RefCell::new(Menu::new()));
+    default.borrow_mut().add_item("App default", || {}, "");
+    let overr = Rc::new(RefCell::new(Menu::new()));
+    overr.borrow_mut().add_item("Window override", || {}, "");
+    let d = default.clone();
+    app.update(|cx| Application::set_main_menu_model(Some(d), cx));
+    let mut w = app.open_window_with_options(frame(), |window, cx| Root {
+        binding: WindowMenu::new(window, cx, None),
+    });
+    assert!(w.read(|root, _| Rc::ptr_eq(root.binding.model(), &default)));
+    assert!(!w.read(|root, _| root.binding.is_native()));
+    w.update(|root, _, cx| root.binding.set_main_menu(Some(overr.clone()), cx).unwrap());
+    assert!(w.read(|root, _| Rc::ptr_eq(root.binding.model(), &overr)));
+    w.update(|root, _, cx| root.binding.set_main_menu(None, cx).unwrap());
+    assert!(w.read(|root, _| Rc::ptr_eq(root.binding.model(), &default)));
+}

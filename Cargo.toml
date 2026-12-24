@@ -18,6 +18,8 @@ gallery-capture = ["gallery", "gpui-test-support", "gpui_platform/test-support"]
 native-locale = ["dep:lawn-locale-icu"]
 dbus = ["dep:zbus", "dep:futures-lite", "dep:async-io", "dep:serde", "dep:async-channel"]
 dbus-test-support = ["dbus", "zbus/bus-impl"]
+# Experimental until GPUI exposes a lifetime-owned Wayland extension hook.
+native-main-menu = ["gpui-fast", "wayland-extensions", "dep:gpui_linux"]
 wayland-extensions = ["dep:wayland-client", "dep:wayland-protocols", "dep:wayland-backend", "dep:wayland-scanner", "dep:raw-window-handle", "dep:bitflags", "dep:wayland-sys"]
 
 [dependencies]
@@ -59,6 +61,7 @@ png = "=0.18.1"
 moxcms = "=0.8.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
+gpui_linux = { package = "gpui-fast-linux", version = "=0.1.24", default-features = false, features = ["wayland"], optional = true }
 ttf-parser = "=0.25.1"
 wayland-client = { version = "=0.31.15", optional = true }
 wayland-protocols = { version = "=0.32.13", optional = true, features = ["client","unstable"] }

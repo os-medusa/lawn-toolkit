@@ -170,14 +170,17 @@ impl Menu {
     }
     /// A compositor may activate a row by index. Clone the action before invoking
     /// it so that it may safely mutate or destroy its menu.
+    /// Return a cloned action so renderers can drop the menu borrow before invoking it.
+    /// The same validation applies to local and native-compositor menu choices.
+    pub fn item_action(&self, index: usize) -> Option<Rc<dyn Fn()>> {
+        let item = self.items.get(index)?;
+        (item.enabled && item.visible && !item.separator)
+            .then(|| item.action.clone())
+            .flatten()
+    }
     #[cfg(all(target_os = "linux", feature = "wayland-extensions"))]
     pub(crate) fn compositor_action(&self, index: usize) -> Option<Rc<dyn Fn()>> {
-        let item = self.items.get(index)?;
-        if item.enabled {
-            item.action.clone()
-        } else {
-            None
-        }
+        self.item_action(index)
     }
     pub fn add_item(
         &mut self,

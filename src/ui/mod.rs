@@ -60,6 +60,8 @@ pub mod text_lines;
 pub mod window_controls;
 #[cfg(feature = "gpui-fast")]
 pub mod window_header;
+#[cfg(feature = "gpui-fast")]
+pub mod window_menu;
 pub mod zoomable_image_view;
 
 pub mod animation;

@@ -305,6 +305,16 @@ impl MainMenuMirror {
         out.flush()?;
         Ok(Some(out))
     }
+    /// Keep the same registered root while replacing its logical source.
+    pub fn replace_source(&mut self, menu: &Rc<RefCell<Menu>>) -> R<()> {
+        self.source = Rc::downgrade(menu);
+        self.sync();
+        self.flush()
+    }
+    /// Take the compositor-issued serial once, when delivering the queued menu action.
+    pub fn take_input_serial(&mut self) -> Option<u32> {
+        self.last_input_serial.take()
+    }
     pub fn flush(&self) -> R<()> {
         self.conn.flush().map_err(|e| e.to_string())
     }
@@ -378,13 +388,13 @@ impl MainMenuMirror {
                     {
                         continue;
                     }
-                    if serial != 0 {
-                        self.last_input_serial = Some(serial)
-                    }
                     let action = self.source.upgrade().and_then(|src| {
                         at_mut(&mut src.borrow_mut(), parent)?.compositor_action(i)
                     });
                     if let Some(f) = action {
+                        if serial != 0 {
+                            self.last_input_serial = Some(serial)
+                        }
                         f()
                     }
                 }
@@ -430,11 +440,175 @@ mod tests {
         assert!(!props.visible);
         assert_eq!(props.state, MenuItemState::Mixed);
         assert_eq!(role(sub.role), wm::Role::Windows);
+        assert!(sub.compositor_action(0).is_none());
+        sub.set_item_visible(0, true);
         let action = sub.compositor_action(0).unwrap();
         sub.set_item_enabled(0, false);
         assert!(sub.compositor_action(0).is_none());
         action();
         assert_eq!(*seen.borrow(), 1);
         assert_eq!(clean("abc\0rest"), "abc");
+    }
+}
+
+#[cfg(test)]
+mod wire_test {
+    use super::*;
+    use std::{
+        cell::Cell,
+        io::{Read, Write},
+        os::{fd::AsRawFd, unix::net::UnixStream},
+        thread,
+        time::Duration,
+    };
+    use wayland_client::protocol::{wl_compositor, wl_surface};
+    use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_wm_base};
+    struct Shell;
+    wayland_client::delegate_noop!(Shell:ignore wl_registry::WlRegistry);
+    wayland_client::delegate_noop!(Shell:ignore wl_compositor::WlCompositor);
+    wayland_client::delegate_noop!(Shell:ignore wl_surface::WlSurface);
+    wayland_client::delegate_noop!(Shell:ignore xdg_wm_base::XdgWmBase);
+    wayland_client::delegate_noop!(Shell:ignore xdg_surface::XdgSurface);
+    wayland_client::delegate_noop!(Shell:ignore XdgToplevel);
+    fn word(bytes: &[u8], offset: usize) -> u32 {
+        u32::from_ne_bytes(bytes[offset..offset + 4].try_into().unwrap())
+    }
+    fn message(socket: &mut UnixStream) -> (u32, u32, Vec<u8>) {
+        let mut head = [0; 8];
+        socket.read_exact(&mut head).unwrap();
+        let header = word(&head, 4);
+        let size = (header >> 16) as usize;
+        assert!(size >= 8);
+        let mut body = vec![0; size - 8];
+        socket.read_exact(&mut body).unwrap();
+        (word(&head, 0), header & 0xffff, body)
+    }
+    fn event(socket: &mut UnixStream, id: u32, opcode: u32, body: &[u8]) {
+        let size = 8 + body.len();
+        assert_eq!(size % 4, 0);
+        socket
+            .write_all(
+                &[id, ((size as u32) << 16) | opcode]
+                    .into_iter()
+                    .flat_map(u32::to_ne_bytes)
+                    .collect::<Vec<_>>(),
+            )
+            .unwrap();
+        socket.write_all(body).unwrap();
+    }
+    fn global(socket: &mut UnixStream, registry: u32) {
+        let name = b"cutefish_main_menu_manager_v1\0";
+        let mut body = 3u32.to_ne_bytes().to_vec();
+        body.extend((name.len() as u32).to_ne_bytes());
+        body.extend(name);
+        while body.len() % 4 != 0 {
+            body.push(0);
+        }
+        body.extend(1u32.to_ne_bytes());
+        event(socket, registry, 0, &body);
+    }
+    fn read_event(conn: &Connection, mirror: &mut MainMenuMirror) -> usize {
+        if let Some(guard) = conn.prepare_read() {
+            let mut poll = libc::pollfd {
+                fd: conn.backend().poll_fd().as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            let ready = unsafe { libc::poll(&mut poll, 1, 2000) };
+            assert!(ready > 0, "timed out waiting for the test compositor");
+            guard.read().unwrap();
+        }
+        mirror.dispatch_pending().unwrap()
+    }
+    #[test]
+    fn real_protocol_menu_attach_will_open_ready_activation_and_cleanup() {
+        let (client, mut server) = UnixStream::pair().unwrap();
+        server
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let conn = Connection::from_socket(client).unwrap();
+        let shell_queue = conn.new_event_queue::<Shell>();
+        let h = shell_queue.handle();
+        let registry = conn.display().get_registry(&h, ());
+        let compositor: wl_compositor::WlCompositor = registry.bind(1, 4, &h, ());
+        let shell: xdg_wm_base::XdgWmBase = registry.bind(2, 1, &h, ());
+        let surface = compositor.create_surface(&h, ());
+        let xdg = shell.get_xdg_surface(&surface, &h, ());
+        let toplevel = xdg.get_toplevel(&h, ());
+        let surface_id = surface.id().protocol_id();
+        let fake = thread::spawn(move || {
+            let mut manager = 0;
+            let mut menus = Vec::new();
+            let mut items = Vec::new();
+            let mut updated = false;
+            let mut attached = false;
+            loop {
+                let (id, opcode, body) = message(&mut server);
+                if id == 1 && opcode == 1 {
+                    global(&mut server, word(&body, 0));
+                } else if id == 1 && opcode == 0 {
+                    let callback = word(&body, 0);
+                    event(&mut server, callback, 0, &1u32.to_ne_bytes());
+                    event(&mut server, 1, 1, &callback.to_ne_bytes());
+                } else if opcode == 0 && body.len() >= 16 {
+                    // wl_registry.bind: match its interface string, not the object id.
+                    let len = word(&body, 4) as usize;
+                    if body.len() >= 8 + len
+                        && body.get(8..8 + len) == Some(b"cutefish_main_menu_manager_v1\0")
+                    {
+                        manager = word(&body, body.len() - 4);
+                    }
+                }
+                if manager != 0 && id == manager {
+                    match opcode {
+                        1 => menus.push(word(&body, 0)),
+                        2 => items.push(word(&body, 0)),
+                        3 => {
+                            assert_eq!(word(&body, 0), surface_id);
+                            assert_eq!(word(&body, 4), menus[0]);
+                            assert_eq!(menus.len(), 2);
+                            assert_eq!(items.len(), 2);
+                            attached = true;
+                            event(&mut server, menus[1], 0, &42u32.to_ne_bytes());
+                        }
+                        0 => {
+                            assert!(attached && updated);
+                            break;
+                        }
+                        _ => {}
+                    }
+                } else if items.get(1) == Some(&id)
+                    && opcode == 1
+                    && body.get(4..12) == Some(b"Updated\0")
+                {
+                    updated = true;
+                } else if menus.get(1) == Some(&id) && opcode == 4 {
+                    assert!(updated, "will_open must sync the menu before ready");
+                    assert_eq!(word(&body, 0), 42);
+                    event(&mut server, items[1], 0, &77u32.to_ne_bytes());
+                }
+            }
+        });
+        let clicked = Rc::new(Cell::new(0));
+        let clicked2 = clicked.clone();
+        let mut root = Menu::new();
+        let sub = root.add_submenu("Edit");
+        sub.add_item("Copy", move || clicked2.set(clicked2.get() + 1), "");
+        sub.on_about_to_show = Some(Rc::new(|m| m.set_item_text(0, "Updated")));
+        let model = Rc::new(RefCell::new(root));
+        let mut mirror = MainMenuMirror::for_xdg_toplevel(&conn, &surface, &toplevel, &model)
+            .unwrap()
+            .unwrap();
+        for _ in 0..5 {
+            if clicked.get() == 1 {
+                break;
+            }
+            read_event(&conn, &mut mirror);
+        }
+        assert_eq!(clicked.get(), 1);
+        assert_eq!(mirror.take_input_serial(), Some(77));
+        assert_eq!(mirror.take_input_serial(), None);
+        drop(mirror);
+        fake.join().unwrap();
     }
 }

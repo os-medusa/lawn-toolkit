@@ -3079,6 +3079,7 @@ dependencies = [
  "flate2",
  "futures-lite",
  "gpui-fast",
+ "gpui-fast-linux",
  "gpui-fast-platform",
  "icu_casemap",
  "icu_collator",

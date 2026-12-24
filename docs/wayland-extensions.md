@@ -42,3 +42,33 @@ cargo check --locked --features gpui-fast,wayland-extensions
 ```
 
 The tests check generated interface/request signatures, rounding, path encodings/limits, configure serial rollover/ack, menu state/index mapping, status-item state and rejection/ownership on non-Wayland hosts. They do not exercise a running compatible compositor, a session-granted shell socket, or visible glass. No compositor binding restrictions were bypassed.
+
+## Native main menu candidate
+
+Stock GPUI Fast 0.1.24 still uses the scoped API above. The experimental
+`native-main-menu` feature requires the proposed owner-bound Linux extension
+hook from [the GPUI Fast topic branch](https://github.com/fakelog/gpui-fast/tree/feature/wayland-toplevel-extensions).
+It must not be enabled against the unpatched crates.io Linux backend.
+
+`ui::application::Application::set_main_menu_model` sets the common
+Cutefish Menu model; `ui::window_menu::WindowMenu::new` inherits that menu
+or accepts a window-specific override. `WindowMenu::set_main_menu(None)`
+returns to the Application model. After mutations call `sync`; the
+existing native Wayland source dispatches the protocol events even when
+the window does not redraw. No second connection or timer is created.
+If the global is absent, `is_native` is false and the same model remains
+available to local menu rendering. The view/controller holds the model,
+not the compositor resource; the exact native window owns the mirror.
+The window controller can refresh an inherited menu if the application
+replaces the default after its creation.
+
+A queued command from the native menu should call
+`WindowMenu::accept_activation(window)` before executing actions such as Copy;
+the hook records the genuine compositor-issued serial once and only if
+that surface is keyboard-focused. It does not fake a keyboard or mouse event.
+
+The new isolated wire test checks manager attachment, role/tree publishing,
+dynamic will_open/ready ordering, actual activated event, one-time serial,
+and cleanup. The native hook has its own isolated guest queue/lifetime test.
+Real Medusa compositor focus switch, menu click and closure still require
+the live desktop smoke test.
