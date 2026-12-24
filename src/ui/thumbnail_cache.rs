@@ -9,7 +9,7 @@ use std::{
     io::{Cursor, Read, Write},
     path::{Component, Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
-    time::UNIX_EPOCH,
+    time::{SystemTime, UNIX_EPOCH},
 };
 #[derive(Debug, Clone)]
 pub struct ThumbnailCache {
@@ -25,6 +25,51 @@ impl Default for ThumbnailCache {
         }
     }
 }
+/// Image plus the actual cache entry, if one was read or successfully published.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Thumbnail {
+    pub image: Image,
+    pub path: Option<PathBuf>,
+}
+
+/// A lookup never decodes the source, calls a generator, or creates files.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CacheLookup {
+    Hit(Thumbnail),
+    Failed,
+    Miss,
+}
+
+/// A generator distinguishes a completed negative result from a skipped or
+/// transient attempt. Only an explicit Failed result records a fail marker.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Generation {
+    Image(Image),
+    Failed,
+    Unavailable,
+}
+
+#[derive(PartialEq, Eq)]
+struct SourceStamp {
+    modified: SystemTime,
+    len: u64,
+    is_dir: bool,
+    #[cfg(unix)]
+    identity: (u64, u64, i64, i64),
+}
+impl SourceStamp {
+    fn from_metadata(m: &fs::Metadata) -> Option<Self> {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        Some(Self {
+            modified: m.modified().ok()?,
+            len: m.len(),
+            is_dir: m.is_dir(),
+            #[cfg(unix)]
+            identity: (m.dev(), m.ino(), m.ctime(), m.ctime_nsec()),
+        })
+    }
+}
 struct Entry {
     path: PathBuf,
     uri: String,
@@ -34,6 +79,15 @@ struct Entry {
     target: PathBuf,
     fail: PathBuf,
     inside: bool,
+    source: SourceStamp,
+}
+impl Entry {
+    fn unchanged(&self) -> bool {
+        fs::metadata(&self.path)
+            .ok()
+            .and_then(|m| SourceStamp::from_metadata(&m))
+            .is_some_and(|m| m == self.source)
+    }
 }
 pub fn file_uri(path: &Path) -> String {
     let mut uri = "file://".to_owned();
@@ -202,7 +256,7 @@ fn store(path: &Path, image: &Image, e: &Entry) -> Option<()> {
         };
         let result = out.write_all(&data).and_then(|()| out.flush());
         drop(out);
-        if result.is_ok() && fs::rename(&tmp, path).is_ok() {
+        if result.is_ok() && e.unchanged() && fs::rename(&tmp, path).is_ok() {
             return Some(());
         }
         let _ = fs::remove_file(tmp);
@@ -244,13 +298,19 @@ impl ThumbnailCache {
     pub fn root(&self) -> &Path {
         &self.root
     }
-    fn entry(&self, path: &Path, width: u32, height: u32) -> Option<Entry> {
+    fn entry(&self, path: &Path, width: u32, height: u32, allow_bundle: bool) -> Option<Entry> {
         let (extent, flavor) = flavor(width, height)?;
         let path = absolute(path)?;
         let m = path.metadata().ok()?;
-        if !m.is_file() {
+        if !m.is_file()
+            && !(allow_bundle
+                && m.is_dir()
+                && crate::base::application_bundle::bundle_path(&path).as_deref()
+                    == Some(path.as_path()))
+        {
             return None;
         }
+        let source = SourceStamp::from_metadata(&m)?;
         let uri = file_uri(&path);
         let filename = cache_name(&uri);
         let target = self.root.join(flavor).join(&filename);
@@ -273,28 +333,114 @@ impl ThumbnailCache {
             target,
             fail,
             inside,
+            source,
         })
     }
-    pub fn request(&self, path: impl AsRef<Path>, w: u32, h: u32) -> Option<Image> {
-        let e = self.entry(path.as_ref(), w, h)?;
-        if e.inside || self.root.as_os_str().is_empty() {
-            return generate(&e);
+    fn lookup_entry(&self, e: &Entry) -> CacheLookup {
+        if e.inside || self.root.as_os_str().is_empty() || !e.unchanged() {
+            return CacheLookup::Miss;
         }
-        if let Some(i) = read_cache(&e.target, &e) {
-            return Some(i);
+        let result = if let Some(image) = read_cache(&e.target, e) {
+            CacheLookup::Hit(Thumbnail {
+                image,
+                path: Some(e.target.clone()),
+            })
+        } else if read_cache(&e.fail, e).is_some() {
+            CacheLookup::Failed
+        } else {
+            CacheLookup::Miss
+        };
+        if e.unchanged() {
+            result
+        } else {
+            CacheLookup::Miss
         }
-        if read_cache(&e.fail, &e).is_some() {
+    }
+
+    /// Validate an existing thumbnail or fail marker, without generation or
+    /// cache writes. Supports regular files and application bundle directories.
+    pub fn lookup(&self, path: impl AsRef<Path>, w: u32, h: u32) -> CacheLookup {
+        self.entry(path.as_ref(), w, h, true)
+            .map_or(CacheLookup::Miss, |e| self.lookup_entry(&e))
+    }
+
+    fn request_entry(
+        &self,
+        e: &Entry,
+        generator: impl FnOnce(&Entry) -> Generation,
+    ) -> Option<Thumbnail> {
+        match self.lookup_entry(e) {
+            CacheLookup::Hit(hit) => return Some(hit),
+            CacheLookup::Failed => return None,
+            CacheLookup::Miss => {}
+        }
+        if !e.unchanged() {
             return None;
         }
-        let i = generate(&e);
-        if private_dir(&self.root).is_ok() {
-            if let Some(i) = &i {
-                store(&e.target, i, &e);
-            } else {
-                store(&e.fail, &Image::new(1, 1), &e);
-            }
+        let generated = generator(e);
+        // Never associate the result of a slow external process with a
+        // replaced or modified source. The on-disk format keeps its original
+        // URI, whole-second mtime and size fields for interoperability.
+        if !e.unchanged() {
+            return None;
         }
-        i
+        let cacheable = !e.inside && !self.root.as_os_str().is_empty();
+        match generated {
+            Generation::Image(mut image) if !image.is_null() => {
+                let long = image.width().max(image.height());
+                if long > e.extent {
+                    let edge = u64::from(e.extent);
+                    let w = (u64::from(image.width()) * edge / u64::from(long)).max(1) as u32;
+                    let h = (u64::from(image.height()) * edge / u64::from(long)).max(1) as u32;
+                    image = Image::from_rgba(image::imageops::resize(
+                        &image.rgba(),
+                        w,
+                        h,
+                        image::imageops::FilterType::Triangle,
+                    ));
+                }
+                let path = if cacheable
+                    && private_dir(&self.root).is_ok()
+                    && store(&e.target, &image, e).is_some()
+                {
+                    Some(e.target.clone())
+                } else {
+                    None
+                };
+                e.unchanged().then_some(Thumbnail { image, path })
+            }
+            Generation::Failed => {
+                if cacheable && private_dir(&self.root).is_ok() {
+                    store(&e.fail, &Image::new(1, 1), e);
+                }
+                None
+            }
+            Generation::Image(_) | Generation::Unavailable => None,
+        }
+    }
+
+    /// Share the same validated native cache with a PDF, media, font or
+    /// application-bundle thumbnailer. The callback is invoked at most once
+    /// on a cache miss, with the absolute source path and cache flavor's edge.
+    /// It must choose Failed explicitly to record a negative cache entry.
+    /// This API never starts a subprocess itself.
+    pub fn request_with(
+        &self,
+        path: impl AsRef<Path>,
+        w: u32,
+        h: u32,
+        generator: impl FnOnce(&Path, u32) -> Generation,
+    ) -> Option<Thumbnail> {
+        let e = self.entry(path.as_ref(), w, h, true)?;
+        self.request_entry(&e, |e| generator(&e.path, e.extent))
+    }
+
+    pub fn request(&self, path: impl AsRef<Path>, w: u32, h: u32) -> Option<Image> {
+        let e = self.entry(path.as_ref(), w, h, false)?;
+        self.request_entry(&e, |e| {
+            generate(e).map_or(Generation::Failed, Generation::Image)
+        })
+        .map(|t| t.image)
     }
 }
 pub fn request(path: impl AsRef<Path>, w: u32, h: u32) -> Option<Image> {

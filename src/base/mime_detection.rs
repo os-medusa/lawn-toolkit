@@ -5,7 +5,7 @@
 //! the public file entry point reads at most 16 KiB and is meant for a worker thread.
 use super::mime_database::{self as mime, Database, add};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     ffi::{CString, OsStr},
     fs,
     io::Read,
@@ -20,7 +20,27 @@ struct Glob {
     ty: String,
     pattern: CString,
     case_sensitive: bool,
-    wild: bool,
+    kind: GlobKind,
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GlobKind {
+    Literal,
+    Suffix,
+    Complex,
+}
+impl GlobKind {
+    fn classify(pattern: &str) -> Self {
+        if !pattern.contains(['*', '?', '[']) {
+            Self::Literal
+        } else if pattern
+            .strip_prefix('*')
+            .is_some_and(|tail| !tail.is_empty() && !tail.contains(['*', '?', '[']))
+        {
+            Self::Suffix
+        } else {
+            Self::Complex
+        }
+    }
 }
 struct Rule {
     indent: usize,
@@ -36,7 +56,7 @@ struct Section {
 }
 #[derive(Default)]
 pub struct Detection {
-    globs: Vec<Glob>,
+    globs: Vec<Vec<Glob>>,
     magic: Vec<Section>,
     icons: HashMap<String, String>,
     generic: HashMap<String, String>,
@@ -185,7 +205,12 @@ fn matches_section(sec: &Section, b: &[u8]) -> bool {
 impl Detection {
     pub fn load(dirs: &[PathBuf]) -> Self {
         let mut d = Self::default();
+        // In XDG order, a directory's glob-deleteall excludes lower-priority
+        // definitions of that MIME type, but never its own new globs.
+        let mut excluded = HashSet::new();
         for dir in dirs {
+            let mut group = Vec::new();
+            let mut deletes = HashSet::new();
             if let Ok(s) = fs::read_to_string(dir.join("globs2")) {
                 for l in s
                     .split('\n')
@@ -197,19 +222,35 @@ impl Detection {
                     let Some(rest) = p.next() else { continue };
                     let (pat, flags) = rest.split_once(':').unwrap_or((rest, ""));
                     if pat == "__NOGLOBS__" {
+                        deletes.insert(ty.to_owned());
                         continue;
                     }
-                    if let Ok(pattern) = CString::new(pat) {
-                        d.globs.push(Glob {
+                    if excluded.contains(ty) {
+                        continue;
+                    }
+                    let case_sensitive = flags.split(',').any(|f| f == "cs");
+                    let kind = GlobKind::classify(pat);
+                    let pattern = if case_sensitive {
+                        pat.to_owned()
+                    } else {
+                        pat.to_lowercase()
+                    };
+                    if let Ok(pattern) = CString::new(pattern) {
+                        group.push(Glob {
                             weight: w,
                             ty: ty.into(),
                             pattern,
-                            case_sensitive: flags.contains("cs"),
-                            wild: pat.contains(['*', '?', '[']),
+                            case_sensitive,
+                            kind,
                         })
                     }
                 }
             }
+            // The shared-mime-info generated __NOGLOBS__ record is the
+            // compiled glob-deleteall directive. The per-directory groups
+            // preserve literal → longest suffix → general glob precedence.
+            d.globs.push(group);
+            excluded.extend(deletes);
             if let Ok(b) = fs::read(dir.join("magic")) {
                 d.magic.extend(magic(&b))
             }
@@ -243,36 +284,76 @@ impl Detection {
         let Ok(name) = CString::new(n.as_bytes()) else {
             return m;
         };
-        let low = CString::new(n.as_bytes().to_ascii_lowercase()).unwrap();
-        for g in &self.globs {
-            let n = if g.case_sensitive { &name } else { &low };
-            let hit = if !g.wild {
-                n == &g.pattern
-            } else {
-                // SAFETY: both NUL-terminated strings live throughout this read-only POSIX match.
-                unsafe { libc::fnmatch(g.pattern.as_ptr(), n.as_ptr(), 0) == 0 }
-            };
-            if !hit {
-                continue;
+        let low = CString::new(
+            n.to_str()
+                .map(str::to_lowercase)
+                .map(String::into_bytes)
+                .unwrap_or_else(|| n.as_bytes().to_ascii_lowercase()),
+        )
+        .unwrap();
+        for group in &self.globs {
+            for kind in [GlobKind::Literal, GlobKind::Suffix, GlobKind::Complex] {
+                let mut hits: Vec<&Glob> = group
+                    .iter()
+                    .filter(|g| g.kind == kind)
+                    .filter(|g| {
+                        let n = if g.case_sensitive { &name } else { &low };
+                        match kind {
+                            GlobKind::Literal => n == &g.pattern,
+                            GlobKind::Suffix => n.as_bytes().ends_with(&g.pattern.as_bytes()[1..]),
+                            GlobKind::Complex => {
+                                // SAFETY: both NUL-terminated strings live through this read-only match.
+                                unsafe { libc::fnmatch(g.pattern.as_ptr(), n.as_ptr(), 0) == 0 }
+                            }
+                        }
+                    })
+                    .collect();
+                if hits.is_empty() {
+                    continue;
+                }
+                if kind == GlobKind::Suffix {
+                    let longest = hits
+                        .iter()
+                        .map(|g| g.pattern.as_bytes().len())
+                        .max()
+                        .unwrap();
+                    hits.retain(|g| g.pattern.as_bytes().len() == longest);
+                }
+                // A type may occur in multiple matching globs. Keep its
+                // strongest matching rule before comparing competing types.
+                hits.sort_by_key(|g| std::cmp::Reverse((g.weight, g.pattern.as_bytes().len())));
+                let mut seen = HashSet::new();
+                hits.retain(|g| seen.insert(g.ty.as_str()));
+                // Text index order is not mime.cache's glob-list order.
+                // Preserve weaker matching candidates for the reference's
+                // content/inheritance selection, but rank the best last.
+                hits.sort_by_key(|g| (g.weight, g.pattern.as_bytes().len()));
+                for g in hits {
+                    if m.all.iter().any(|t| t == &g.ty) {
+                        continue;
+                    }
+                    let len = g.pattern.as_bytes().len();
+                    if g.weight < m.weight {
+                        add(&mut m.all, &g.ty);
+                        continue;
+                    }
+                    if g.weight == m.weight && len < m.len {
+                        add(&mut m.all, &g.ty);
+                        continue;
+                    }
+                    let replace = g.weight > m.weight || len > m.len;
+                    if replace {
+                        m.best.clear();
+                        m.weight = g.weight;
+                        m.len = len;
+                        m.all.insert(0, g.ty.clone());
+                    } else {
+                        add(&mut m.all, &g.ty);
+                    }
+                    add(&mut m.best, &g.ty);
+                }
+                break;
             }
-            add(&mut m.all, &g.ty);
-            let len = g.pattern.as_bytes().len();
-            if g.weight < m.weight {
-                continue;
-            }
-            if g.weight > m.weight {
-                m.best.clear();
-                m.weight = g.weight;
-                m.len = 0
-            }
-            if len < m.len {
-                continue;
-            }
-            if len > m.len {
-                m.best.clear();
-                m.len = len
-            }
-            add(&mut m.best, &g.ty);
         }
         m
     }
@@ -326,18 +407,15 @@ impl Detection {
         } else {
             false
         };
-        if readable
-            && !b.is_empty()
-            && let Some(t) = self.sniff(&b)
-        {
-            if m.best.iter().any(|s| s == t) {
-                return t.into();
-            }
-            if let Some(v) = m.all.iter().find(|s| db.inherits(s, t)) {
-                return v.clone();
-            }
-            if m.all.is_empty() {
-                return t.into();
+        if readable {
+            let t = self.type_for_data(&b);
+            if t != DEFAULT {
+                if m.best.iter().any(|s| s == &t) || m.all.is_empty() {
+                    return t;
+                }
+                if let Some(v) = m.all.iter().find(|s| db.inherits(s, &t)) {
+                    return v.clone();
+                }
             }
         }
         if m.all.len() > 1 {

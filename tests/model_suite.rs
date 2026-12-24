@@ -18,6 +18,8 @@ mod base_geometry_test;
 mod base_helpers_test;
 #[path = "base_mime_bundle_test.rs"]
 mod base_mime_bundle_test;
+#[path = "base_mime_reference_test.rs"]
+mod base_mime_reference_test;
 #[path = "base_settings_socket_test.rs"]
 mod base_settings_socket_test;
 #[path = "base_system_events_test.rs"]

@@ -30,7 +30,7 @@ Modules already covered by GPUI/Rust do not need a second implementation. Preser
 | `base/logging` | Ported/tested original levels and worker behavior |
 | `base/lru_cache` | Ported/tested: Rust data and ownership adaptation; see source notes |
 | `base/mime_apps` | Ported/tested list/alias/handler semantics and native D-Bus launch reply/fallback using actual in-process peer; external session activation unverified |
-| `base/mime_database` | Ported/tested aliases and parent relationships |
+| `base/mime_database` | Ported/tested aliases and parent relationships, filename and content detection with directory-local glob-deleteall/precedence; see original Framework MIME fixtures below |
 | `base/paths` | Ported/tested Unix/XDG paths |
 | `base/process` | Ported/tested actual Unix child process I/O, lifecycle and termination |
 | `base/property_list` | Ported/tested XML and binary plist with bounds |
@@ -152,7 +152,7 @@ Modules already covered by GPUI/Rust do not need a second implementation. Preser
 | `ui/text_layout` | Partial: GPUI native paragraph, styles, line positions, cursor geometry; no exact Skia glyph pixels |
 | `ui/text_lines` | Partial: line geometry using native GPUI shaping; no Skia-identical rendering |
 | `ui/theme` | Partial: palette/metrics and GPUI application state, optional original D-Bus AppearanceWatcher; external desktop service not verified |
-| `ui/thumbnail_cache` | Ported/tested native ImageView integration and Freedesktop PNG cache including HiDPI |
+| `ui/thumbnail_cache` | Ported/tested native ImageView integration and Freedesktop PNG cache including HiDPI, cache-only metadata validation and external generator callback/result publication |
 | `ui/toast` | Ported native stack/timing/one-shot actions |
 | `ui/toggle_control` | Ported; native GPUI input |
 | `ui/toolkit_colors` | Ported, all 150 palette values match C++ |
@@ -189,3 +189,28 @@ Modules already covered by GPUI/Rust do not need a second implementation. Preser
 | `wayland/shell_surface` | Partial: exact configure/ack, placement and hints semantics; no GPUI role reassignment |
 | `wayland/text_input` | Partial: actual GPUI focused IME, surrounding-text privacy and representable hints; Wayland purpose/serial/hints limitations documented |
 | `wayland/wayland_window` | Partial: native GPUI window/state/role and click-through input adapters tested; special assigned Wayland roles unavailable |
+
+
+### Shared foundation regression checks for Lawn Framework
+
+The original Cutefish Framework MIME fixtures (revision
+`9c61873bfd63350b4d37955f367f7a102866e289`) now live in
+`tests/base_mime_reference_test.rs`: 22 filename/content cases and 11
+user-overlay cases. The host check uses a real shared-mime-info database
+and a temporary overlay compiled by `update-mime-database`; run it explicitly:
+
+```sh
+cargo test --locked --no-default-features --test model_suite \
+  original_mime_fixtures_with_real_shared_mime_info -- --ignored --nocapture
+```
+
+Host MIME data can differ between distributions; stable synthetic precedence
+and deleteall fixtures are included in the ordinary test suite. This is not
+a change to the Framework's pinned dependency, nor proof of every
+shared-mime-info cache format or locale behavior.
+
+For thumbnailing see [cache-only and generator APIs](thumbnails.md). Native
+and external consumers use the same URI, flavor, metadata and failure keys;
+tests cover existing hits, skipped vs completed failures, source changes
+during generation, bundle directories, and unwritable cache. Actual
+external renderer execution remains the caller's responsibility.

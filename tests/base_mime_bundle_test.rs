@@ -107,3 +107,90 @@ fn bundle_paths_icon_exec_scheme_filtering_and_shell_role() {
         folder.join("Contents/Resources/AppIcon.icns")
     );
 }
+
+#[test]
+fn mime_precedence_and_deleted_globs_keep_system_fallbacks() {
+    let t = tempfile::tempdir().unwrap();
+    let user = t.path().join("user");
+    let sys = t.path().join("system");
+    for d in [&user, &sys] {
+        fs::create_dir(d).unwrap();
+    }
+    fs::write(
+        user.join("globs2"),
+        "0:text/x-makefile:__NOGLOBS__\n0:text/x-matlab:__NOGLOBS__\n50:text/x-matlab:*.mlab\n",
+    )
+    .unwrap();
+    fs::write(
+        sys.join("globs2"),
+        concat!(
+            "50:text/x-makefile:makefile\n50:text/x-makefile:gnumakefile\n",
+            "50:text/x-matlab:*.m\n50:text/x-objcsrc:*.m\n",
+            "50:application/gzip:*.gz\n50:application/x-compressed-tar:*.tar.gz\n",
+            "50:application/x-troff-man:*.[1-9]\n50:application/x-kcachegrind:callgrind.out*\n",
+            "99:text/other:make*\n"
+        ),
+    )
+    .unwrap();
+    fs::write(sys.join("types"), "text/x-makefile\ntext/x-matlab\ntext/x-objcsrc\ntext/plain\napplication/gzip\napplication/x-compressed-tar\napplication/x-troff-man\napplication/x-kcachegrind\n").unwrap();
+    fs::write(
+        sys.join("subclasses"),
+        "application/x-troff-man text/plain\napplication/x-compressed-tar application/gzip\n",
+    )
+    .unwrap();
+    let db = Database::load(&[user.clone(), sys.clone()]);
+    let d = Detection::load(&[user, sys]);
+    for (name, bytes, expected) in [
+        ("GNUmakefile", &b"all:\n"[..], "text/plain"),
+        (
+            "function.m",
+            &b"function y = f(x)\nend\n"[..],
+            "text/x-objcsrc",
+        ),
+        ("script.mlab", &b"x = 1\n"[..], "text/x-matlab"),
+        (
+            "archive.tar.gz",
+            &b"\x1f\x8b"[..],
+            "application/x-compressed-tar",
+        ),
+        (
+            "callgrind.out.1",
+            &b"events: Ir\n"[..],
+            "application/x-troff-man",
+        ),
+    ] {
+        let path = t.path().join(name);
+        fs::write(&path, bytes).unwrap();
+        assert_eq!(d.type_for_file(path, &db), expected, "{name}");
+    }
+    assert_eq!(d.type_for_file_name("Makefile"), "text/other");
+}
+
+#[test]
+fn literal_then_longest_suffix_before_complex_globs() {
+    let t = tempfile::tempdir().unwrap();
+    fs::write(
+        t.path().join("globs2"),
+        concat!(
+            "100:test/complex:read*\n10:test/literal:readme\n",
+            "100:test/gzip:*.gz\n50:test/tar:*.tar.gz\n",
+            "100:test/complex:*tar*\n"
+        ),
+    )
+    .unwrap();
+    let d = Detection::load(&[t.path().to_owned()]);
+    assert_eq!(d.type_for_file_name("README"), "test/literal");
+    assert_eq!(d.type_for_file_name("archive.tar.gz"), "test/tar");
+}
+
+#[test]
+fn repeated_mime_type_uses_its_strongest_matching_rule() {
+    let t = tempfile::tempdir().unwrap();
+    fs::write(
+        t.path().join("globs2"),
+        "10:test/a:record*\n50:test/b:*ord*\n90:test/a:record-*.out\n",
+    )
+    .unwrap();
+    let d = Detection::load(&[t.path().to_owned()]);
+    assert_eq!(d.type_for_file_name("record-3.out"), "test/a");
+}

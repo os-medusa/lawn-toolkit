@@ -108,3 +108,113 @@ fn existing_unwritable_cache_does_not_hide_the_thumbnail() {
     let thumb = ThumbnailCache::new(root).request(p, 64, 64).unwrap();
     assert_eq!((thumb.width(), thumb.height()), (128, 64));
 }
+
+#[test]
+fn external_generator_is_not_called_on_valid_cache_hits_and_can_cache_bundle_directories() {
+    use lawn_toolkit::ui::thumbnail_cache::{CacheLookup, Generation};
+    let t = Temp::new();
+    let cache = ThumbnailCache::new(t.0.join("cache"));
+    let source = t.0.join("Example.app");
+    fs::create_dir(&source).unwrap();
+    assert_eq!(cache.lookup(&source, 64, 64), CacheLookup::Miss);
+    assert!(!cache.root().exists());
+    let thumb = cache
+        .request_with(&source, 64, 64, |path, extent| {
+            assert_eq!(path, source);
+            assert_eq!(extent, 128);
+            Generation::Image(Image::new(256, 128))
+        })
+        .unwrap();
+    assert_eq!((thumb.image.width(), thumb.image.height()), (128, 64));
+    assert!(thumb.path.as_ref().unwrap().is_file());
+    assert_eq!(
+        cache.lookup(&source, 64, 64),
+        CacheLookup::Hit(thumb.clone())
+    );
+    assert_eq!(
+        cache.request_with(&source, 64, 64, |_, _| panic!("must not generate")),
+        Some(thumb)
+    );
+    let ordinary = t.0.join("folder");
+    fs::create_dir(&ordinary).unwrap();
+    assert!(
+        cache
+            .request_with(&ordinary, 64, 64, |_, _| panic!("not a bundle"))
+            .is_none()
+    );
+}
+
+#[test]
+fn external_failure_is_explicit_and_source_change_invalidates_marker() {
+    use lawn_toolkit::ui::thumbnail_cache::{CacheLookup, Generation};
+    let t = Temp::new();
+    let cache = ThumbnailCache::new(t.0.join("cache"));
+    let src = t.0.join("input.pdf");
+    fs::write(&src, b"fixture").unwrap();
+    assert!(
+        cache
+            .request_with(&src, 64, 64, |_, _| Generation::Unavailable)
+            .is_none()
+    );
+    assert_eq!(cache.lookup(&src, 64, 64), CacheLookup::Miss);
+    assert!(!cache.root().exists());
+    assert!(
+        cache
+            .request_with(&src, 64, 64, |_, _| Generation::Failed)
+            .is_none()
+    );
+    assert_eq!(cache.lookup(&src, 64, 64), CacheLookup::Failed);
+    assert!(
+        cache
+            .request_with(&src, 64, 64, |_, _| panic!("cached failure"))
+            .is_none()
+    );
+    fs::write(&src, b"changed length").unwrap();
+    assert_eq!(cache.lookup(&src, 64, 64), CacheLookup::Miss);
+    let result = cache
+        .request_with(&src, 64, 64, |_, _| Generation::Image(Image::new(64, 64)))
+        .unwrap();
+    assert_eq!(cache.lookup(&src, 64, 64), CacheLookup::Hit(result));
+}
+
+#[test]
+fn changing_source_during_generation_cannot_publish_success_or_failure() {
+    use lawn_toolkit::ui::thumbnail_cache::{CacheLookup, Generation};
+    let t = Temp::new();
+    let cache = ThumbnailCache::new(t.0.join("cache"));
+    let src = t.0.join("input.pdf");
+    fs::write(&src, b"old").unwrap();
+    let image = cache.request_with(&src, 64, 64, |p, _| {
+        fs::write(p, b"new contents").unwrap();
+        Generation::Image(Image::new(10, 10))
+    });
+    assert!(image.is_none());
+    assert_eq!(cache.lookup(&src, 64, 64), CacheLookup::Miss);
+    assert!(!cache.root().exists());
+    assert!(
+        cache
+            .request_with(&src, 64, 64, |p, _| {
+                fs::write(p, b"again changed contents").unwrap();
+                Generation::Failed
+            })
+            .is_none()
+    );
+    assert_eq!(cache.lookup(&src, 64, 64), CacheLookup::Miss);
+    assert!(!cache.root().exists());
+}
+
+#[test]
+fn external_image_available_without_publishing_when_cache_cannot_be_written() {
+    use lawn_toolkit::ui::thumbnail_cache::{CacheLookup, Generation};
+    let t = Temp::new();
+    let root = t.0.join("cache");
+    fs::write(&root, b"not a directory").unwrap();
+    let cache = ThumbnailCache::new(root);
+    let src = t.0.join("input.pdf");
+    fs::write(&src, b"fixture").unwrap();
+    let thumb = cache
+        .request_with(&src, 64, 64, |_, _| Generation::Image(Image::new(10, 10)))
+        .unwrap();
+    assert_eq!(thumb.path, None);
+    assert_eq!(cache.lookup(&src, 64, 64), CacheLookup::Miss);
+}

@@ -38,7 +38,7 @@ Reference revision: [b7f50cfaec9c6a78c5591e34afbeadcead5c2765](https://github.co
 
 GPUI's window and rendering APIs will replace the old Skia/Wayland rendering
 internals wherever equivalent capabilities already exist. No new blur engine
-or custom compositor effect is included. See [remaining native gaps](docs/remaining-native-gaps.md) for the exact platform and renderer boundaries. Optional Wayland extensions use shipped protocol descriptions, without changing stock GPUI native surface roles.
+or custom compositor effect is included. See [remaining native gaps](docs/remaining-native-gaps.md) for the exact platform and renderer boundaries. Optional Wayland extensions use shipped protocol descriptions, without changing stock GPUI native surface roles. See [the stock-GPUI extension plan](docs/stock-gpui-extension-plan.md) for the no-permanent-fork approach.
 
 ## Native demo
 
