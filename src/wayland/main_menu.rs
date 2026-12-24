@@ -14,9 +14,8 @@ use std::{
 };
 use wayland_backend::client::ObjectId;
 use wayland_client::{
-    Connection, Dispatch, EventQueue, Proxy, QueueHandle,
-    globals::{GlobalListContents, registry_queue_init},
-    protocol::{wl_registry, wl_surface::WlSurface},
+    Connection, Dispatch, EventQueue, Proxy, QueueHandle, globals::GlobalList,
+    protocol::wl_surface::WlSurface,
 };
 use wayland_protocols::xdg::shell::client::xdg_toplevel::XdgToplevel;
 type R<T> = Result<T, String>;
@@ -203,17 +202,6 @@ enum Incoming {
 }
 #[derive(Default)]
 struct Pending(Vec<(Route, ObjectId, Incoming)>);
-impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for Pending {
-    fn event(
-        _: &mut Self,
-        _: &wl_registry::WlRegistry,
-        _: wl_registry::Event,
-        _: &GlobalListContents,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-    }
-}
 wayland_client::delegate_noop!(Pending:ignore Manager);
 impl Dispatch<WireMenu, Route> for Pending {
     fn event(
@@ -255,15 +243,26 @@ pub struct MainMenuMirror {
 }
 impl MainMenuMirror {
     /// `surface` must be the wl_surface whose xdg role is `toplevel`. Never use a popup
-    /// or a LayerShell surface. Both objects and the connection must be from the same display.
+    /// or a LayerShell surface. The already initialized host registry, both objects
+    /// and the connection must belong to the same display. Never read or roundtrip
+    /// here: the host event source owns dispatch of the initial surface configure.
     pub fn for_xdg_toplevel(
         conn: &Connection,
+        globals: &GlobalList,
         surface: &WlSurface,
         toplevel: &XdgToplevel,
         src: &Rc<RefCell<Menu>>,
     ) -> R<Option<Self>> {
         let p = conn.backend().display_ptr();
-        if !toplevel.is_alive()
+        if !globals.registry().is_alive()
+            || globals
+                .registry()
+                .id()
+                .display_ptr()
+                .map_err(|e| e.to_string())?
+                .as_ptr()
+                != p
+            || !toplevel.is_alive()
             || !surface.is_alive()
             || toplevel
                 .id()
@@ -280,14 +279,17 @@ impl MainMenuMirror {
         {
             return Err("toplevel does not belong to this Wayland display".into());
         }
-        Self::attach(conn, surface, src)
+        Self::attach(conn, globals, surface, src)
     }
+    /// Only bind against the caller's already populated registry. The host's
+    /// event source owns reads; this must not consume pending surface events.
     pub(super) fn attach(
         conn: &Connection,
+        globals: &GlobalList,
         surface: &WlSurface,
         src: &Rc<RefCell<Menu>>,
     ) -> R<Option<Self>> {
-        let (globals, queue) = registry_queue_init::<Pending>(conn).map_err(|e| e.to_string())?;
+        let queue = conn.new_event_queue::<Pending>();
         let h = queue.handle();
         let Ok(manager) = globals.bind::<Manager, _, _>(&h, 1..=1, ()) else {
             return Ok(None);
@@ -461,14 +463,41 @@ mod wire_test {
         thread,
         time::Duration,
     };
-    use wayland_client::protocol::{wl_compositor, wl_surface};
+    use wayland_client::{
+        globals::{GlobalListContents, registry_queue_init},
+        protocol::{wl_compositor, wl_registry, wl_surface},
+    };
     use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_wm_base};
-    struct Shell;
-    wayland_client::delegate_noop!(Shell:ignore wl_registry::WlRegistry);
+    #[derive(Default)]
+    struct Shell(Option<u32>);
+    impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for Shell {
+        fn event(
+            _: &mut Self,
+            _: &wl_registry::WlRegistry,
+            _: wl_registry::Event,
+            _: &GlobalListContents,
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+        }
+    }
     wayland_client::delegate_noop!(Shell:ignore wl_compositor::WlCompositor);
     wayland_client::delegate_noop!(Shell:ignore wl_surface::WlSurface);
     wayland_client::delegate_noop!(Shell:ignore xdg_wm_base::XdgWmBase);
-    wayland_client::delegate_noop!(Shell:ignore xdg_surface::XdgSurface);
+    impl Dispatch<xdg_surface::XdgSurface, ()> for Shell {
+        fn event(
+            s: &mut Self,
+            _: &xdg_surface::XdgSurface,
+            event: xdg_surface::Event,
+            _: &(),
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+            if let xdg_surface::Event::Configure { serial } = event {
+                s.0 = Some(serial);
+            }
+        }
+    }
     wayland_client::delegate_noop!(Shell:ignore XdgToplevel);
     fn word(bytes: &[u8], offset: usize) -> u32 {
         u32::from_ne_bytes(bytes[offset..offset + 4].try_into().unwrap())
@@ -496,15 +525,14 @@ mod wire_test {
             .unwrap();
         socket.write_all(body).unwrap();
     }
-    fn global(socket: &mut UnixStream, registry: u32) {
-        let name = b"cutefish_main_menu_manager_v1\0";
-        let mut body = 3u32.to_ne_bytes().to_vec();
+    fn global(socket: &mut UnixStream, registry: u32, id: u32, name: &[u8], version: u32) {
+        let mut body = id.to_ne_bytes().to_vec();
         body.extend((name.len() as u32).to_ne_bytes());
         body.extend(name);
         while body.len() % 4 != 0 {
             body.push(0);
         }
-        body.extend(1u32.to_ne_bytes());
+        body.extend(version.to_ne_bytes());
         event(socket, registry, 0, &body);
     }
     fn read_event(conn: &Connection, mirror: &mut MainMenuMirror) -> usize {
@@ -527,17 +555,14 @@ mod wire_test {
             .set_read_timeout(Some(Duration::from_secs(3)))
             .unwrap();
         let conn = Connection::from_socket(client).unwrap();
-        let shell_queue = conn.new_event_queue::<Shell>();
-        let h = shell_queue.handle();
-        let registry = conn.display().get_registry(&h, ());
-        let compositor: wl_compositor::WlCompositor = registry.bind(1, 4, &h, ());
-        let shell: xdg_wm_base::XdgWmBase = registry.bind(2, 1, &h, ());
-        let surface = compositor.create_surface(&h, ());
-        let xdg = shell.get_xdg_surface(&surface, &h, ());
-        let toplevel = xdg.get_toplevel(&h, ());
-        let surface_id = surface.id().protocol_id();
         let fake = thread::spawn(move || {
             let mut manager = 0;
+            let mut compositor = 0;
+            let mut wm_base = 0;
+            let mut surface_id = 0;
+            let mut xdg_id = 0;
+            let mut registry_requests = 0;
+            let mut sync_requests = 0;
             let mut menus = Vec::new();
             let mut items = Vec::new();
             let mut updated = false;
@@ -545,19 +570,47 @@ mod wire_test {
             loop {
                 let (id, opcode, body) = message(&mut server);
                 if id == 1 && opcode == 1 {
-                    global(&mut server, word(&body, 0));
+                    registry_requests += 1;
+                    assert_eq!(
+                        registry_requests, 1,
+                        "the menu must reuse the host registry"
+                    );
+                    let reg = word(&body, 0);
+                    global(&mut server, reg, 1, b"wl_compositor\0", 4);
+                    global(&mut server, reg, 2, b"xdg_wm_base\0", 1);
+                    global(&mut server, reg, 3, b"cutefish_main_menu_manager_v1\0", 1);
                 } else if id == 1 && opcode == 0 {
+                    sync_requests += 1;
+                    assert_eq!(
+                        sync_requests, 1,
+                        "menu setup must not perform a second roundtrip"
+                    );
                     let callback = word(&body, 0);
                     event(&mut server, callback, 0, &1u32.to_ne_bytes());
                     event(&mut server, 1, 1, &callback.to_ne_bytes());
                 } else if opcode == 0 && body.len() >= 16 {
                     // wl_registry.bind: match its interface string, not the object id.
                     let len = word(&body, 4) as usize;
-                    if body.len() >= 8 + len
-                        && body.get(8..8 + len) == Some(b"cutefish_main_menu_manager_v1\0")
-                    {
-                        manager = word(&body, body.len() - 4);
+                    if let Some(interface) = body.get(8..8usize.saturating_add(len)) {
+                        match interface {
+                            b"cutefish_main_menu_manager_v1\0" => {
+                                manager = word(&body, body.len() - 4)
+                            }
+                            b"wl_compositor\0" => compositor = word(&body, body.len() - 4),
+                            b"xdg_wm_base\0" => wm_base = word(&body, body.len() - 4),
+                            _ => {}
+                        }
                     }
+                }
+                // Host surface creation followed by the initial bufferless commit.
+                if compositor != 0 && id == compositor && opcode == 0 {
+                    surface_id = word(&body, 0);
+                } else if wm_base != 0 && id == wm_base && opcode == 2 {
+                    xdg_id = word(&body, 0);
+                    assert_eq!(word(&body, 4), surface_id);
+                } else if surface_id != 0 && id == surface_id && opcode == 6 {
+                    assert_ne!(xdg_id, 0);
+                    event(&mut server, xdg_id, 0, &19u32.to_ne_bytes());
                 }
                 if manager != 0 && id == manager {
                     match opcode {
@@ -573,6 +626,7 @@ mod wire_test {
                         }
                         0 => {
                             assert!(attached && updated);
+                            assert_eq!((registry_requests, sync_requests), (1, 1));
                             break;
                         }
                         _ => {}
@@ -589,6 +643,15 @@ mod wire_test {
                 }
             }
         });
+        let (globals, mut shell_queue) = registry_queue_init::<Shell>(&conn).unwrap();
+        let h = shell_queue.handle();
+        let compositor: wl_compositor::WlCompositor = globals.bind(&h, 4..=4, ()).unwrap();
+        let shell: xdg_wm_base::XdgWmBase = globals.bind(&h, 1..=1, ()).unwrap();
+        let surface = compositor.create_surface(&h, ());
+        let xdg = shell.get_xdg_surface(&surface, &h, ());
+        let toplevel = xdg.get_toplevel(&h, ());
+        surface.commit();
+        let mut shell_state = Shell::default();
         let clicked = Rc::new(Cell::new(0));
         let clicked2 = clicked.clone();
         let mut root = Menu::new();
@@ -596,16 +659,23 @@ mod wire_test {
         sub.add_item("Copy", move || clicked2.set(clicked2.get() + 1), "");
         sub.on_about_to_show = Some(Rc::new(|m| m.set_item_text(0, "Updated")));
         let model = Rc::new(RefCell::new(root));
-        let mut mirror = MainMenuMirror::for_xdg_toplevel(&conn, &surface, &toplevel, &model)
-            .unwrap()
-            .unwrap();
+        let mut mirror =
+            MainMenuMirror::for_xdg_toplevel(&conn, &globals, &surface, &toplevel, &model)
+                .unwrap()
+                .unwrap();
         for _ in 0..5 {
-            if clicked.get() == 1 {
+            if clicked.get() == 1 && shell_state.0 == Some(19) {
                 break;
             }
             read_event(&conn, &mut mirror);
+            shell_queue.dispatch_pending(&mut shell_state).unwrap();
         }
         assert_eq!(clicked.get(), 1);
+        assert_eq!(
+            shell_state.0,
+            Some(19),
+            "first configure must reach the host queue"
+        );
         assert_eq!(mirror.take_input_serial(), Some(77));
         assert_eq!(mirror.take_input_serial(), None);
         drop(mirror);

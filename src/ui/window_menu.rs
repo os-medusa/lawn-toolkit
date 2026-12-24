@@ -31,9 +31,9 @@ impl WindowMenu {
         #[cfg(all(target_os = "linux", feature = "native-main-menu"))]
         let (native, native_error) = match gpui_linux::attach_wayland_toplevel_extension(
             window,
-            |conn, surface, toplevel| {
+            |conn, globals, surface, toplevel| {
                 crate::wayland::main_menu::MainMenuMirror::for_xdg_toplevel(
-                    conn, surface, toplevel, &menu,
+                    conn, globals, surface, toplevel, &menu,
                 )
                 .map_err(|e| std::io::Error::other(e).into())
             },

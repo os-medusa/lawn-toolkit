@@ -83,6 +83,8 @@ impl Dispatch<Placement, ()> for State {
 pub struct SurfaceExtensions<'a> {
     state: State,
     queue: EventQueue<State>,
+    #[cfg(feature = "gpui-fast")]
+    globals: wayland_client::globals::GlobalList,
     surface: WlSurface,
     hints: Option<Hints>,
     placement: Option<Placement>,
@@ -168,6 +170,8 @@ impl<'a> SurfaceExtensions<'a> {
                 position: None,
             },
             queue,
+            #[cfg(feature = "gpui-fast")]
+            globals,
             surface,
             hints,
             placement,
@@ -449,6 +453,6 @@ impl SurfaceExtensions<'_> {
         &self,
         menu: &Rc<std::cell::RefCell<crate::ui::menu::Menu>>,
     ) -> std::result::Result<Option<super::main_menu::MainMenuMirror>, String> {
-        super::main_menu::MainMenuMirror::attach(&self.conn, &self.surface, menu)
+        super::main_menu::MainMenuMirror::attach(&self.conn, &self.globals, &self.surface, menu)
     }
 }
