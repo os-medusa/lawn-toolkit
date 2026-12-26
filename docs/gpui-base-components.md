@@ -32,6 +32,7 @@ notice, native Wayland adapter and shared popup placement details.
 | Sparkline | Base f64 numeric scale and linear plotting shape; caller data and domain, gaps kept, no timer or state owner. |
 | DataTable | Base semantic table/rows/headers/cells; read-only caller data, Lawn Label/color/style; no independent sorting or scroll model. |
 | DisclosureSection | Base Accordion trigger and mounting, one controlled state; named section and focus restored before content unmount. |
+| HeaderButtonGroup | Passive Base ToolbarGroup semantics with exact Lawn plate/slot paint, existing native buttons and optional localized group name. |
 | PaginationBar | Base model/calculation/guards, navigation role and new Base buttons; application owns the current page. |
 | NavigationStack | Base retained view history and immediate mounting; Lawn guards focus transfer and restores only a live current-page target. |
 | Split view | Base ResizableState, layout and drag; Lawn paint-only divider. Separate from original SidebarDivider. |

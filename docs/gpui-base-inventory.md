@@ -27,7 +27,7 @@ adopted components. No additional runtime or gpui-component is required.
 | Dialog, AlertDialog, Sheet, HoverCard | Separate surface policy and lifetime review required. Do not replace native DialogWindow or native popups with these overlays as a visual shortcut. |
 | Toast, ToastManager, ToastStack | Existing timing, overflow and accessible purpose differ. Retain Lawn lifecycle. |
 | Tree, VirtualList, selection | Base Tree is a separate virtualized view; no automatic replacement of Lawn ListView. Native GPUI probe reproduced unstable row identity and incomplete disabled/active-descendant semantics; defer the adapter (details below). |
-| Toolbar, ToolbarGroup | Passive grouping is available, but whole-toolbar arrow navigation needs native focus isolation before adoption (source audit below). |
+| Toolbar, ToolbarGroup | Existing HeaderButtonGroup uses passive ToolbarGroup semantics with original paint and button owners; whole-toolbar arrow navigation remains gated by native focus isolation (source audit below). |
 | GridLayout, GridItem, GridArea | Interactive persisted drag/resize grid, not a substitute for CellLayout's intrinsic row/column/grid measurement. Keyboard initialization is private in pinned release. Candidate only for a real editable dashboard. |
 | Dock module | In-window pane docking/tab-area infrastructure, not Lawn Dock's Wayland layer-shell, foreign window and launcher integration. No system-shell behavior is implied by the name. |
 | Questionnaire | New form workflow family; no existing Lawn equivalent requiring migration. Qualify when a concrete screen needs it. |
