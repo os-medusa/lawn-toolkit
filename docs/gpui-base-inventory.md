@@ -93,6 +93,19 @@ keyboard lead to the selected visible TreeItem using GPUI's
 Then rerun keyboard/identity/a11y tests, including collapse, virtualization,
 multiple selection and reordered inputs, before wiring to real file actions.
 
+## Native Toolbar qualification result
+
+A TestApp fixture with two Base buttons and outside focusable controls
+verified actual key dispatch: Tab moved before -> first -> second -> after;
+Right from the second button wrapped to first. Thus all toolbar children
+remain independent tab stops rather than a single roving tab stop. The
+final arrow focus was correct; this test did not measure transient native
+focus. The prior source-level concern about visiting outside tab stops
+therefore remains a separate constraint. Keep the passive ToolbarGroup
+integration in HeaderButtonGroup; use an independent interactive toolbar
+only when its tab-order contract fits the product and native focus
+isolation is established.
+
 ## Numeric step helper probe
 
 The public `step_value` helper can be called without initializing the
