@@ -76,10 +76,12 @@ key dispatch establish the following:
 * Expanding the folder changes the existing second leaf's AccessKit id.
   Worse, the newly revealed child reuses the disabled item's old id.
   Stable domain identity is not preserved across visible index shifts.
-* The disabled row omits the disabled semantic flag. Programmatic
-  single-selection through `set_selected_index` accepts it; the rendered
-  TreeItem then reports selected. This is not the behavior promised by
-  multi-selection's disabled filter.
+* The original TreeItem render path removes disabled handlers but does
+  not set disabled semantics (source inspection). Fast's debug JSON itself
+  does not serialize the disabled flag, so absence in that dump is not an
+  independent raw-node test. Programmatic single-selection through
+  `set_selected_index` accepts a disabled row; the actual rendered TreeItem
+  then reports selected. This conflicts with multi-selection's disabled filter.
 * Right expands and Down selects the child, but accessibility focus remains
   on the Tree container; the selected child has no active-descendant focus
   projection. Selection changing is not the same as announcing focus.
@@ -119,6 +121,39 @@ canonical decimal text, a positive finite step, ordered finite bounds
 and verified finite in-range output. Normalize locale at the actual
 editor boundary; do not treat an invalid draft as zero. No replacement
 of the Lawn editor or slider was made.
+
+## Local correction prototypes (not production dependencies)
+
+Two corrections were implemented against a disposable copy of the exact
+gpui-base 1.1.0 archive. Local regression tests used GPUI Fast 0.1.24 and a
+temporary path override in an isolated Toolkit checkout; the production
+registry pin and consumer cohort were not changed.
+
+* **Tree:** stable row identity across expanding and reordering, rejection
+  of disabled/out-of-range programmatic selection, a named root and
+  active-descendant focus on the keyboard lead. Actual AccessKit projection
+  confirms the previous child's id is not reused, the second leaf keeps
+  its id, and keyboard focus stays on the tree while the accessible cursor
+  follows the selected row. The existing disabled wrapper used by the row
+  was verified against a raw AccessKit node rather than the debug JSON.
+* **Calendar:** expose keyboard-current day separately from today and
+  selected date; project it as the unique visible day in its canonical
+  month, even when adjacent months display the same date. The actual GPUI
+  proof crossed a year/month boundary with Right, kept selection unchanged
+  until Enter, tested a disabled date, and cleared the cursor on outside
+  focus. Programmatic date change resets the cursor. Observed idle render
+  and notification counts remained stable. An optional root accessible
+  name is supported by the prototype.
+* Both local corrections together: 444 standard and 471 extended tests
+  passed in the isolated proof checkout (2 and 4 explicit ignores),
+  including actual GPUI keyboard and accessibility regression tests. The
+  patched dependency was never published, shipped, or pinned for Panel/Dock.
+  Native Wayland CI applies to the unmodified production dependency cohort,
+  not to these experimental corrections.
+
+The next adoption gate is a reviewed upstream release (or a separately
+approved, explicitly pinned patch) and a concrete consumer. Do not make an
+unreviewed registry path override part of the shipped Toolkit.
 
 ## Next gates
 
