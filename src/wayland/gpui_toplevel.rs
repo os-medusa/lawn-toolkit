@@ -53,11 +53,27 @@ impl NormalToplevel {
         w: &'w Window,
         menu: &Rc<RefCell<Menu>>,
     ) -> Result<Option<ScopedMainMenu<'w>>, String> {
+        self.menu_for_role(w, menu, false)
+    }
+    /// A separate, app-provided Dock context menu on this exact normal window.
+    pub fn dock_menu<'w>(
+        &self,
+        w: &'w Window,
+        menu: &Rc<RefCell<Menu>>,
+    ) -> Result<Option<ScopedMainMenu<'w>>, String> {
+        self.menu_for_role(w, menu, true)
+    }
+    fn menu_for_role<'w>(
+        &self,
+        w: &'w Window,
+        menu: &Rc<RefCell<Menu>>,
+        dock: bool,
+    ) -> Result<Option<ScopedMainMenu<'w>>, String> {
         if !self.alive.get() || self.window != w.window_handle().window_id() {
             return Err("different or closed GPUI window".into());
         }
         let kept = SurfaceExtensions::attach(w).map_err(|e| e.to_string())?;
-        let Some(mirror) = kept.menu_on_verified_toplevel(menu)? else {
+        let Some(mirror) = kept.menu_on_verified_toplevel(menu, dock)? else {
             return Ok(None);
         };
         Ok(Some(ScopedMainMenu {
@@ -77,6 +93,9 @@ impl ScopedMainMenu<'_> {
     }
     pub fn dispatch_pending(&mut self) -> Result<usize, String> {
         self.mirror.dispatch_pending()
+    }
+    pub fn set_dock_badge(&self, count: u32) -> Result<bool, String> {
+        self.mirror.set_dock_badge(count)
     }
     pub fn last_input_serial(&self) -> Option<u32> {
         self.mirror.last_input_serial

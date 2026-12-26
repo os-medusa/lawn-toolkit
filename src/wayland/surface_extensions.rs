@@ -448,7 +448,8 @@ impl SurfaceExtensions<'_> {
     pub(super) fn menu_on_verified_toplevel(
         &self,
         menu: &Rc<std::cell::RefCell<crate::ui::menu::Menu>>,
+        dock: bool,
     ) -> std::result::Result<Option<super::main_menu::MainMenuMirror>, String> {
-        super::main_menu::MainMenuMirror::attach(&self.conn, &self.surface, menu)
+        super::main_menu::MainMenuMirror::attach(&self.conn, &self.surface, menu, dock)
     }
 }

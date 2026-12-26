@@ -249,6 +249,7 @@ pub struct MainMenuMirror {
     conn: Connection,
     queue: EventQueue<Pending>,
     manager: Manager,
+    surface: WlSurface,
     root: Option<Node>,
     source: Weak<RefCell<Menu>>,
     pub last_input_serial: Option<u32>,
@@ -261,6 +262,24 @@ impl MainMenuMirror {
         surface: &WlSurface,
         toplevel: &XdgToplevel,
         src: &Rc<RefCell<Menu>>,
+    ) -> R<Option<Self>> {
+        Self::for_toplevel_role(conn, surface, toplevel, src, false)
+    }
+    /// Publishes this menu to the Dock only. It does not replace the main menu.
+    pub fn for_dock_menu(
+        conn: &Connection,
+        surface: &WlSurface,
+        toplevel: &XdgToplevel,
+        src: &Rc<RefCell<Menu>>,
+    ) -> R<Option<Self>> {
+        Self::for_toplevel_role(conn, surface, toplevel, src, true)
+    }
+    fn for_toplevel_role(
+        conn: &Connection,
+        surface: &WlSurface,
+        toplevel: &XdgToplevel,
+        src: &Rc<RefCell<Menu>>,
+        dock: bool,
     ) -> R<Option<Self>> {
         let p = conn.backend().display_ptr();
         if !toplevel.is_alive()
@@ -280,23 +299,29 @@ impl MainMenuMirror {
         {
             return Err("toplevel does not belong to this Wayland display".into());
         }
-        Self::attach(conn, surface, src)
+        Self::attach(conn, surface, src, dock)
     }
     pub(super) fn attach(
         conn: &Connection,
         surface: &WlSurface,
         src: &Rc<RefCell<Menu>>,
+        dock: bool,
     ) -> R<Option<Self>> {
         let (globals, queue) = registry_queue_init::<Pending>(conn).map_err(|e| e.to_string())?;
         let h = queue.handle();
-        let Ok(manager) = globals.bind::<Manager, _, _>(&h, 1..=1, ()) else {
+        let Ok(manager) = globals.bind::<Manager, _, _>(&h, 1..=2, ()) else {
             return Ok(None);
         };
         let root = Node::new(&manager, &h, &[], &src.borrow());
-        manager.set_main_menu(surface, Some(&root.menu));
+        if dock {
+            manager.set_dock_menu(surface, Some(&root.menu));
+        } else {
+            manager.set_main_menu(surface, Some(&root.menu));
+        }
         let out = Self {
             conn: conn.clone(),
             queue,
+            surface: surface.clone(),
             manager,
             root: Some(root),
             source: Rc::downgrade(src),
@@ -304,6 +329,16 @@ impl MainMenuMirror {
         };
         out.flush()?;
         Ok(Some(out))
+    }
+    /// Advertise a window-owned badge. False on compositors with no badge
+    /// extension. Zero clears it; the compositor clears it on window loss.
+    pub fn set_dock_badge(&self, count: u32) -> R<bool> {
+        if self.manager.version() < 2 || !self.surface.is_alive() {
+            return Ok(false);
+        }
+        self.manager.set_dock_badge(&self.surface, count.min(100));
+        self.flush()?;
+        Ok(true)
     }
     pub fn flush(&self) -> R<()> {
         self.conn.flush().map_err(|e| e.to_string())
