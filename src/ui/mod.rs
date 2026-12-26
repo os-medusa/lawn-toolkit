@@ -59,6 +59,8 @@ pub mod round_image_button;
 pub mod row_combo_box;
 pub mod shortcut_convention;
 pub mod sidebar_divider;
+#[cfg(feature = "gpui-fast")]
+pub mod split_view;
 pub mod styled_label;
 pub mod surrounding_text;
 pub mod text_area;
