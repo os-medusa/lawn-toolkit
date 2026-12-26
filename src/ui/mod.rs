@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: BSD-3-Clause
 pub mod color_id;
+pub mod color_mixer;
 #[cfg(feature = "gpui-fast")]
 pub mod color_palette;
-pub mod color_mixer;
 pub mod color_provider;
 pub mod geometry;
 pub mod theme;
@@ -13,11 +13,11 @@ pub mod toolkit_colors;
 pub use theme_state::init;
 
 pub mod button;
+pub mod check_box;
 #[cfg(feature = "gpui-fast")]
 pub mod data_table;
 #[cfg(feature = "gpui-fast")]
 pub mod disclosure_section;
-pub mod check_box;
 pub mod editable_text;
 pub mod label;
 #[cfg(feature = "gpui-fast")]
@@ -130,9 +130,9 @@ pub mod thumbnail_cache;
 pub mod toast;
 #[cfg(feature = "gpui-fast")]
 pub mod tooltip;
+pub mod touch;
 #[cfg(feature = "gpui-fast")]
 pub mod user_avatar;
-pub mod touch;
 pub mod view;
 pub mod view_underlay;
 pub mod window;
