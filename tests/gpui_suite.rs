@@ -84,3 +84,6 @@ mod gpui_tooltip_content_test;
 
 #[path = "gpui_user_avatar_test.rs"]
 mod gpui_user_avatar_test;
+
+#[path = "gpui_navigation_stack_test.rs"]
+mod gpui_navigation_stack_test;

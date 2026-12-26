@@ -54,6 +54,8 @@ pub mod list_view;
 pub mod menu;
 #[cfg(feature = "gpui-fast")]
 pub mod navigation_buttons;
+#[cfg(feature = "gpui-fast")]
+pub mod navigation_stack;
 pub mod round_image_button;
 #[cfg(feature = "gpui-fast")]
 pub mod row_combo_box;

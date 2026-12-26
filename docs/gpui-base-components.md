@@ -31,6 +31,7 @@ notice, native Wayland adapter and shared popup placement details.
 | DataTable | Base semantic table/rows/headers/cells; read-only caller data, Lawn Label/color/style; no independent sorting or scroll model. |
 | DisclosureSection | Base Accordion trigger and mounting, one controlled state; named section and focus restored before content unmount. |
 | PaginationBar | Base model/calculation/guards, navigation role and new Base buttons; application owns the current page. |
+| NavigationStack | Base retained view history and immediate mounting; Lawn guards focus transfer and restores only a live current-page target. |
 | Split view | Base ResizableState, layout and drag; Lawn paint-only divider. Separate from original SidebarDivider. |
 | UserAvatar | Ready existing RasterImage or caller fallback using Base avatar slots; no implicit loading. |
 | TooltipContent | Shared named native GPUI tooltip view; Base 1.1.0 lacks public accessible name on Tooltip. Keep native host timing and ownership. |
@@ -53,6 +54,7 @@ license to change existing native Lawn Button or ToggleControl semantics.
 | ListView, Scroller and ScrollView | Lawn's uniform O(1) geometry, reusable row entities and scroll lifecycle differ from Base's item-size vector, variable-height model and independent scroll machinery. Keep existing scrolling path. |
 | AboutDialog link | Base Link owns another focus handle and Enter claim. The existing native link has a different pointer/focus contract. |
 | SidebarDivider | Existing immediate capture, double-click default reset, host-only sizing and Resized/Finished events differ from Base's multi-pane layout. New split view remains separate. |
+| Animated NavStack | Actual GPUI probe: Enter reaches the focused outgoing view during the pointer-only blocked transition. Immediate adapter only until keyboard/a11y isolation can be proven. |
 | Calendar | Idle observation and keyboard selection pass, but moving the keyboard day leaves no projected focused-day item/active descendant in the real tree. Focused day is private and not exposed by CalendarItemState. A style-only facade cannot show or announce it. Defer until the public focus projection is fixed. |
 
 For the blocked inputs, avoid using extra private/undeclared Base APIs,
