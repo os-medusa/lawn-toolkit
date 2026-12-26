@@ -27,6 +27,7 @@ Reference revision: [b7f50cfaec9c6a78c5591e34afbeadcead5c2765](https://github.co
 | ui/menu, combo_box, row_combo_box, drop_down_popup | Native menus, selections, dropdowns and editable completion; native arrow path; compositor glass remains limited |
 | ui/image, image_info, image_view, animated_image, zoomable_image_view, icon | Native images, animation, zoom and theme lookup; see [images.md](docs/images.md) and [optional native codecs](docs/native-image-codecs.md) for limitations |
 | ui/list_view, cell_layout | Native virtualized lists and cell layouts |
+| ui/data_table | Lawn-styled read-only tables for small data sets; gpui-base table semantics, no separate data model |
 | base | Core desktop utilities, Linux processes/event loop/inotify, settings, MIME registry, locale and gettext; see [base-port.md](docs/base-port.md) and [system-port.md](docs/system-port.md) |
 | ui/animation, layout, path, rounded/bubble shapes | Native GPUI math/geometry and animation; stock rendering, documented Skia differences |
 | ui/dialog_window, about_dialog, toast, file_chooser | Native GPUI dialogs and optional Linux portal; see [dialogs.md](docs/dialogs.md) |

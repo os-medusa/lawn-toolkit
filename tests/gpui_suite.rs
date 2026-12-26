@@ -66,3 +66,6 @@ mod gpui_progress_base_test;
 
 #[path = "gpui_toggle_contract_test.rs"]
 mod gpui_toggle_contract_test;
+
+#[path = "gpui_data_table_test.rs"]
+mod gpui_data_table_test;
