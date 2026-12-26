@@ -96,3 +96,6 @@ mod gpui_sparkline_test;
 
 #[path = "gpui_account_badge_test.rs"]
 mod gpui_account_badge_test;
+
+#[path = "gpui_button_contract_test.rs"]
+mod gpui_button_contract_test;

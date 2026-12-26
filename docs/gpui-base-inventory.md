@@ -155,6 +155,35 @@ The next adoption gate is a reviewed upstream release (or a separately
 approved, explicitly pinned patch) and a concrete consumer. Do not make an
 unreviewed registry path override part of the shipped Toolkit.
 
+## Local native control compatibility prototype (not a production dependency)
+
+The push-button acceptance gate now runs on the unchanged registry releases.
+It verifies native Enter/Return/keypad-Enter on keydown, Space on keyup,
+modified-key rejection, matching primary pointer releases, cancellation
+outside the control, disabled-state cancellation, and disabled pointer
+propagation to the parent. The production suite passes 442 tests with two
+explicit ignores; the existing Button implementation is unchanged.
+
+A separate local proof combines opt-in native GPUI Fast keyboard timing,
+Space pressed feedback, primary-pointer-only activation and Base's controlled
+Button. The default policies were left unchanged. The first candidate had
+six disabled-state rendering mismatches; a passive, non-interactive disabled
+presentation restored Lawn's original focus/parent semantics. The candidate
+keeps the direct accessibility Click handler rather than synthesizing a
+mouse event. Actual headless GPU captures compare exactly, byte for byte in
+RGBA, for all 60 images over light/dark themes, scale factors 1/1.5/2,
+idle/hover/left and right press/drag-out/cancel/focus/Space/disabled states.
+A separate real GPUI pointer test verifies mixed mouse buttons and cancellation
+when the policy changes. This is a local proof, not a physical Wayland or
+assistive-technology qualification. No patched dependency or new input
+owner is shipped. The public ToggleControl pressed/hovered observation API
+also needs separate qualification before replacing Checkbox, Radio or Switch.
+
+A separate native focus query prototype lets Base Toolbar choose the next
+eligible tab stop inside the toolbar without temporarily focusing outside
+controls. It preserves the existing independent tab-stop contract, not a
+roving single-tab-stop model. The production HeaderButtonGroup stays passive.
+
 ## Next gates
 
 First, prove consumption of the already qualified APIs in downstream
