@@ -35,6 +35,7 @@ Reference revision: [b7f50cfaec9c6a78c5591e34afbeadcead5c2765](https://github.co
 | ui/animation, layout, path, rounded/bubble shapes | Native GPUI math/geometry and animation; stock rendering, documented Skia differences |
 | ui/dialog_window, about_dialog, toast, file_chooser | Native GPUI dialogs and optional Linux portal; see [dialogs.md](docs/dialogs.md) |
 | ui/tooltip | Shared named tooltip content in the Dock style, without a second host |
+| ui/user_avatar | Passive named account image with gpui-base ready-image/fallback slots |
 | ui/painter, canvas_2d, bitmap, raster_image, retained_bitmap | Native GPUI scene and dynamic texture adapters; existing CPU bitmap library; see [painting](docs/painting.md), [raster](docs/raster.md) and [retained bitmap](docs/retained-bitmap.md) |
 | ui/application, window, clipboard, drag, file_drop_area | Native GPUI lifecycle and input, plus state persistence; see [platform](docs/platform.md) |
 | ui/view, keys, event, touch, test_driver, test_input | Native entities and test input routing; see [view/events](docs/view-events-tests.md) |
@@ -76,8 +77,9 @@ Original Cutefish Toolkit code: Copyright 2026 Reion Wong
 Lawn Toolkit is separately maintained and is not endorsed by Cutefish.
 
 GPUI Fast 0.1.24 is Apache-2.0, Copyright Zed Industries, Inc. and Longbridge.
-Its license is retained in `licenses/gpui-fast.txt`. Dependencies retain
-their own license terms.
+Its license is retained in `licenses/gpui-fast.txt`. gpui-base 1.1.0
+is Apache-2.0; its license is retained in `licenses/gpui-base-Apache-2.0.txt`.
+Dependencies retain their own license terms.
 
 To independently check the C++ test fixture, clone the pinned upstream
 revision and run `python3 scripts/check-upstream-palette.py /path/to/cutefish-toolkit`.

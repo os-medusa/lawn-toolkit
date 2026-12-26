@@ -124,6 +124,8 @@ pub mod thumbnail_cache;
 pub mod toast;
 #[cfg(feature = "gpui-fast")]
 pub mod tooltip;
+#[cfg(feature = "gpui-fast")]
+pub mod user_avatar;
 pub mod touch;
 pub mod view;
 pub mod view_underlay;

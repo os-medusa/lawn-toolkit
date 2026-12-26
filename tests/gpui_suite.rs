@@ -81,3 +81,6 @@ mod gpui_split_view_test;
 
 #[path = "gpui_tooltip_content_test.rs"]
 mod gpui_tooltip_content_test;
+
+#[path = "gpui_user_avatar_test.rs"]
+mod gpui_user_avatar_test;
