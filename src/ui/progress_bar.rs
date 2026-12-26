@@ -228,7 +228,7 @@ mod native {
                 track: theme.alternate_background.into(),
                 highlight: theme.highlight.into(),
             };
-            if self.indeterminate {
+            let track = if self.indeterminate {
                 track
                     .with_animation(
                         "progress",
@@ -243,7 +243,18 @@ mod native {
                     .into_any_element()
             } else {
                 track.into_any_element()
-            }
+            };
+            // The Base control owns only passive accessibility semantics.
+            // Lawn retains the normalized f64 model, canvas and animation.
+            // Use the same constraints on the root as the original canvas;
+            // the child is still responsible for the existing paint.
+            gpui_base::Progress::new(("lawn-progress", cx.entity_id()))
+                .value((self.value * 100.) as f32)
+                .indeterminate(self.indeterminate)
+                .w(px(self.preferred_width.unwrap_or(hint.width) as f32))
+                .max_w_full()
+                .h(px(hint.height as f32))
+                .child(track)
         }
     }
     impl Render for BusyIndicator {

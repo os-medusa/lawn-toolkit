@@ -60,3 +60,6 @@ mod view_input_test;
 
 #[path = "gpui_search_field_test.rs"]
 mod gpui_search_field_test;
+
+#[path = "gpui_progress_base_test.rs"]
+mod gpui_progress_base_test;
