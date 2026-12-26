@@ -127,6 +127,8 @@ pub mod fast_blur_effect;
 pub mod glass_material;
 pub mod multi_effect_blur;
 pub mod popup_glass;
+#[cfg(feature = "gpui-fast")]
+pub mod popup_host;
 
 pub mod popup_placement;
 

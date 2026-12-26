@@ -6,6 +6,7 @@ use super::{CONTENT_MARGIN, Choice, Menu, MenuItemState, ROW_HEIGHT, SEPARATOR_H
 use crate::ui::{
     bubble_shape::{BubbleShape, Edge},
     geometry::{PointF, RectF, SizeF},
+    popup_host::{PopupAttachment, PopupFocus, PopupScope, deferred_popup_at_depth},
     scroll_bar::ScrollBar,
     scroll_view::{BarPolicy, ScrollView},
 };
@@ -24,8 +25,7 @@ enum Placement {
 #[derive(Default)]
 pub(super) struct Native {
     place: Option<Placement>,
-    focus: Option<FocusHandle>,
-    previous: Option<FocusHandle>,
+    focus: PopupFocus,
     scroll: ScrollView,
     hover_task: Option<Task<()>>,
     bounds: Rc<Cell<Bounds<Pixels>>>,
@@ -240,9 +240,7 @@ impl Menu {
         self.native.place = Some(place);
         self.native.centre = self.drop_down;
         self.native.scroll = ScrollView::new();
-        self.native.previous = w.focused(cx);
-        let h = self.native.focus.get_or_insert_with(|| cx.focus_handle());
-        h.focus(w, cx);
+        self.native.focus.acquire(None, w, cx);
         cx.notify();
     }
     pub fn close(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -253,13 +251,7 @@ impl Menu {
         self.native.touch_tracking = false;
         self.native.touch_entered = false;
         self.native.touch_hover = None;
-        if self.native.focus.as_ref().is_some_and(|h| h.is_focused(w)) {
-            if let Some(h) = self.native.previous.take() {
-                h.focus(w, cx)
-            } else {
-                w.blur(cx)
-            }
-        }
+        self.native.focus.release(false, w, cx);
         cx.emit(MenuEvent::Closed);
         cx.notify();
     }
@@ -897,7 +889,7 @@ impl Menu {
         }
         if path.is_empty() {
             surface = surface
-                .track_focus(self.native.focus.as_ref().unwrap())
+                .track_focus(self.native.focus.handle())
                 .on_key_down(cx.listener(Self::key_event))
                 .on_mouse_down_out(cx.listener(|root, e: &MouseDownEvent, w, cx| {
                     if !root.hit_chain(e.position) {
@@ -927,18 +919,19 @@ impl Menu {
                 }
             })
             .child(surface);
-        let anchor = match place {
-            Placement::Point(p) => anchored().position(p),
-            Placement::For(r, g) => anchored().attach(
-                super::super::drop_down_popup::anchor_rect(r, g),
-                Anchor::BottomLeft,
-            ),
-            Placement::Beside(r) => anchored().attach(r, Anchor::TopRight),
+        let attachment = match place {
+            Placement::Point(p) => PopupAttachment::Point(p),
+            Placement::For(r, g) => PopupAttachment::Below(r, g),
+            Placement::Beside(r) => PopupAttachment::Beside(r),
         };
-        deferred(anchor.snap_to_window_with_margin(px(6.)).child(wrapper))
-            .with_priority(2 + path.len())
-            .beyond_window()
-            .into_any_element()
+        deferred_popup_at_depth(
+            wrapper,
+            attachment,
+            px(6.),
+            PopupScope::BeyondWindow,
+            path.len(),
+            cx,
+        )
     }
 }
 impl Render for Menu {

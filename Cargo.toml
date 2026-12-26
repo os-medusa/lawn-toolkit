@@ -10,7 +10,7 @@ repository = "https://github.com/os-medusa/lawn-toolkit"
 [features]
 native-image-codecs = ["dep:libloading"]
 default = ["gpui-fast"]
-gpui-fast = ["dep:gpui", "dep:icu_casemap", "dep:unicode-bidi"]
+gpui-fast = ["dep:gpui", "dep:gpui-base", "dep:icu_casemap", "dep:unicode-bidi"]
 gpui-test-support = ["gpui-fast", "gpui/test-support"]
 file-portal = ["dep:ashpd", "dep:zbus", "dep:futures-lite"]
 gallery = ["gpui-fast", "dep:gpui_platform"]
@@ -25,6 +25,7 @@ libloading = { version = "=0.8.9", optional = true }
 rspolib = "=0.1.2"
 tr = { version = "=0.1.11", default-features = false, features = ["mo-translator"] }
 gpui = { package = "gpui-fast", version = "=0.1.24", default-features = false, optional = true }
+gpui-base = { version = "=1.1.0", default-features = false, features = ["gpui-fast"], optional = true }
 icu_segmenter = { version = "=2.4.0", default-features = false, features = ["compiled_data"] }
 linked-hash-map = "=0.5.6"
 uuid = { version = "=1.30.0", features = ["v4"] }

@@ -39,10 +39,15 @@ menu.update(cx, |menu, cx| menu.popup(position, window, cx));
 - DropDownPopup retains its GPUI content entity across open/close. Use
   set_focusable_content to let it take focus and process Escape first. If no
   size callback is supplied, GPUI measures the actual child.
-- Placement is GPUI Fast 0.1.24's anchored/attach and
-  deferred/beyond_window. Hosts without outside-window presentation use
-  GPUI's in-window fallback. Desktop work-area constraints, touch grabs, and
-  behavior on a real external Wayland compositor need system testing.
+- Presentation is shared in `ui::popup_host`. Explicit window-local
+  overlays use **gpui-base Positioner**; an already measured exact local
+  overlay can use `deferred_exact_popup` without another positioning pass.
+  Existing beyond-window Menu/DropDownPopup keep GPUI Fast's native
+  anchored/attach and deferred/beyond_window route. A caller opting out with
+  `popup_host::set_popups_beyond_window(false, cx)` uses the Base Positioner
+  for those same retained views. See [popup integration boundary](popup-host.md).
+  Desktop work-area constraints, touch grabs and behavior on a real
+  external Wayland compositor still need system testing.
 - `Menu::set_arrow(edge, target)`, `set_arrow_size(width, length)` and
   `set_continuous_corners(bool)` use the original BubbleShape, including its
   minimum edge length, filleted arrow and row/scrollbar margins. The target

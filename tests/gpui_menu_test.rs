@@ -400,3 +400,472 @@ fn native_touch_hold_slides_to_a_row_and_release_chooses_it() {
     win.draw();
     assert_eq!(chosen.get(), 1);
 }
+
+#[test]
+fn base_window_only_dropdown_fits_flips_and_keeps_integer_gap_at_fractional_scales() {
+    use lawn_toolkit::ui::popup_host::{popups_beyond_window, set_popups_beyond_window};
+    let mut app = setup();
+    app.update(|cx| {
+        set_popups_beyond_window(false, cx);
+        assert!(!popups_beyond_window(cx));
+        // The original attachment is physical left. This must not change
+        // when a Base consumer has selected an RTL layout globally.
+        gpui_base::LayoutDirection::Rtl.set_global(cx);
+    });
+    let mut win = app.open_window_with_options(frame(), |w, cx| {
+        let mut popup = DropDownPopup::new();
+        popup.set_measure(Some(Rc::new(|_, _| size(px(251.4), px(126.3)))));
+        popup.popup_for(
+            Bounds::new(p(9.6, 391.6), size(px(50.2), px(20.2))),
+            3.,
+            w,
+            cx,
+        );
+        popup
+    });
+    for scale in [1., 1.5, 2.] {
+        win.simulate_scale_factor_change(scale);
+        win.draw();
+        let b = win.read(|v, _| v.surface_bounds().unwrap());
+        // GPUI lays out on device pixels; at scale 1.5 the two physical
+        // edges can quantize an odd logical height to 126 2/3 or 127 1/3.
+        // Bound every measured edge/size to one device pixel, not a broad
+        // logical tolerance, and verify there is no viewport clipping.
+        let device_error =
+            |actual: Pixels, expected: f32| (f32::from(actual) - expected).abs() * scale;
+        assert!(
+            device_error(b.size.width, 252.) <= 1.001,
+            "{b:?} at {scale}"
+        );
+        assert!(
+            device_error(b.size.height, 127.) <= 1.001,
+            "{b:?} at {scale}"
+        );
+        assert!(device_error(b.left(), 10.) <= 1.001, "{b:?} at {scale}");
+        assert!(device_error(b.bottom(), 389.) <= 1.001, "{b:?} at {scale}"); // flipped above
+        assert!(
+            b.left() >= px(0.)
+                && b.top() >= px(0.)
+                && b.right() <= px(512.)
+                && b.bottom() <= px(420.)
+        );
+        win.update(|_, w, cx| {
+            assert_eq!(w.scale_factor(), scale);
+            assert_eq!(
+                w.simulate_next_frame(cx),
+                0,
+                "stationary dropdown scheduled a frame"
+            );
+        });
+    }
+    win.simulate_mouse_down(p(470., 130.), MouseButton::Left);
+    assert!(!win.read(|v, _| v.is_open()));
+}
+
+#[test]
+fn base_window_only_menu_submenu_flips_inside_viewport_and_dismisses_once() {
+    use lawn_toolkit::ui::popup_host::set_popups_beyond_window;
+    let mut app = setup();
+    app.update(|cx| set_popups_beyond_window(false, cx));
+    let calls = Rc::new(RefCell::new(Vec::new()));
+    let c = calls.clone();
+    let mut win = app.open_window_with_options(frame(), move |w, cx| {
+        let mut m = Menu::new();
+        let submenu = m.add_submenu("File");
+        let invoked = c.clone();
+        submenu.add_item("Open", move || invoked.borrow_mut().push("choose"), "");
+        let closed = c.clone();
+        submenu.on_closed = Some(Rc::new(move || closed.borrow_mut().push("submenu")));
+        m.on_closed = Some(Rc::new(move || c.borrow_mut().push("root")));
+        m.popup(p(490., 30.), w, cx);
+        m
+    });
+    win.draw();
+    win.simulate_keystroke("down");
+    win.simulate_keystroke("right");
+    win.draw();
+    let (root, nested) = win.read(|menu, _| {
+        (
+            menu.surface_bounds().unwrap(),
+            menu.submenu(0).unwrap().surface_bounds().unwrap(),
+        )
+    });
+    assert!(root.right() <= px(506.) && nested.left() >= px(6.));
+    assert!(nested.right() <= root.right());
+    assert!(nested.origin.x < root.origin.x, "{root:?}, {nested:?}");
+    win.simulate_keystroke("enter");
+    win.draw();
+    assert_eq!(*calls.borrow(), ["submenu", "root", "choose"]);
+    assert!(!win.read(|m, _| m.is_open()));
+    win.update(|_, w, cx| assert_eq!(w.simulate_next_frame(cx), 0));
+}
+
+struct RetainedPopupHost {
+    popup: gpui::Entity<DropDownPopup>,
+    before: FocusHandle,
+    unrelated: FocusHandle,
+}
+impl Render for RetainedPopupHost {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .child(
+                div()
+                    .id("before-popup")
+                    .w(px(100.))
+                    .h(px(30.))
+                    .track_focus(&self.before),
+            )
+            .child(
+                div()
+                    .id("unrelated")
+                    .w(px(100.))
+                    .h(px(30.))
+                    .track_focus(&self.unrelated),
+            )
+            .child(self.popup.clone())
+    }
+}
+
+#[test]
+fn retained_popup_reanchors_idempotently_and_never_steals_unrelated_focus() {
+    let mut app = setup();
+    let closed = Rc::new(Cell::new(0));
+    let counter = closed.clone();
+    let mut win = app.open_window_with_options(frame(), |_, cx| {
+        let popup = cx.new(|_| {
+            let mut popup = DropDownPopup::new();
+            popup.set_measure(Some(Rc::new(|_, _| size(px(110.), px(80.)))));
+            popup.on_closed = Some(Rc::new(move || counter.set(counter.get() + 1)));
+            popup
+        });
+        RetainedPopupHost {
+            popup,
+            before: cx.focus_handle(),
+            unrelated: cx.focus_handle(),
+        }
+    });
+    win.draw();
+    let old = Bounds::new(p(30., 55.), size(px(50.), px(20.)));
+    let moved = Bounds::new(p(60., 75.), size(px(50.), px(20.)));
+    win.update(|host, w, cx| {
+        host.before.focus(w, cx);
+        host.popup
+            .update(cx, |popup, cx| popup.popup_for(old, 3., w, cx));
+    });
+    win.draw();
+    let first = win.read(|host, cx| host.popup.read(cx).surface_bounds().unwrap());
+    let focused = win.update(|_, w, cx| w.focused(cx).unwrap());
+    win.update(|host, w, cx| {
+        host.popup
+            .update(cx, |popup, cx| popup.popup_for(old, 3., w, cx));
+        assert!(focused.is_focused(w));
+        host.popup
+            .update(cx, |popup, cx| popup.popup_for(moved, 3., w, cx));
+        assert!(focused.is_focused(w));
+    });
+    win.draw();
+    let second = win.read(|host, cx| host.popup.read(cx).surface_bounds().unwrap());
+    assert_ne!(first.origin, second.origin);
+    assert_eq!(closed.get(), 0);
+
+    win.update(|host, w, cx| {
+        host.unrelated.focus(w, cx);
+        host.popup.update(cx, |popup, cx| popup.close(w, cx));
+        assert!(host.unrelated.is_focused(w));
+        host.popup.update(cx, |popup, cx| popup.close(w, cx));
+    });
+    win.draw();
+    assert_eq!(closed.get(), 1);
+
+    win.update(|host, w, cx| {
+        host.before.focus(w, cx);
+        host.popup
+            .update(cx, |popup, cx| popup.popup_for(old, 3., w, cx));
+    });
+    win.draw();
+    win.update(|host, w, cx| {
+        host.popup.update(cx, |popup, cx| popup.close(w, cx));
+        assert!(host.before.is_focused(w));
+    });
+    win.draw();
+    assert_eq!(closed.get(), 2);
+    win.update(|_, w, cx| assert_eq!(w.simulate_next_frame(cx), 0));
+}
+
+#[test]
+fn native_popup_constructor_preserves_real_parent_and_transport_options() {
+    use gpui::{
+        WindowBackgroundAppearance, WindowKind,
+        popup::{PopupAnchor, PopupConstraintAdjustment, PopupGravity},
+    };
+    use lawn_toolkit::ui::popup_host::native_popup_options;
+    let mut app = setup();
+    let mut win = app.open_window_with_options(frame(), |_, _| gpui::Empty);
+    win.update(|_, w, _| {
+        let parent = w.window_handle();
+        let anchor = Bounds::new(p(42.5, 15.), size(px(1.), px(32.)));
+        let dimensions = size(px(240.), px(160.));
+        let flags = PopupConstraintAdjustment::SLIDE_X | PopupConstraintAdjustment::FLIP_Y;
+        let options = native_popup_options(
+            parent, anchor, dimensions, PopupAnchor::BottomRight, PopupGravity::BottomLeft,
+            flags, p(0., 6.), false, false,
+        );
+        let WindowKind::AnchoredPopup(popup) = options.kind else { panic!("native popup role lost") };
+        assert_eq!(popup.parent, parent);
+        assert_eq!(popup.anchor_rect, anchor);
+        assert_eq!(popup.anchor, PopupAnchor::BottomRight);
+        assert_eq!(popup.gravity, PopupGravity::BottomLeft);
+        assert_eq!(popup.constraint_adjustment, flags);
+        assert_eq!(popup.offset, p(0., 6.));
+        assert!(!popup.grab && !options.focus && !options.is_resizable && !options.is_minimizable);
+        assert_eq!(options.window_background, WindowBackgroundAppearance::Transparent);
+        assert!(options.titlebar.is_none());
+        assert!(matches!(options.window_bounds, Some(WindowBounds::Windowed(b)) if b.origin == p(0., 0.) && b.size == dimensions));
+    });
+}
+
+struct ExactPopupProbe {
+    use_deferred: bool,
+    measured: Rc<Cell<Bounds<Pixels>>>,
+}
+impl Render for ExactPopupProbe {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        use lawn_toolkit::ui::popup_host::deferred_exact_popup;
+        let measured = self.measured.clone();
+        let body = div()
+            .absolute()
+            .left(px(12.5))
+            .top(px(17.25))
+            .w(px(83.5))
+            .h(px(45.25))
+            .child(div().size_full())
+            .on_children_prepainted(move |b, _, _| {
+                if let Some(b) = b.first() {
+                    measured.set(*b);
+                }
+            });
+        div().size_full().child(if self.use_deferred {
+            deferred_exact_popup(body, cx)
+        } else {
+            body.into_any_element()
+        })
+    }
+}
+
+#[test]
+fn already_measured_window_popup_keeps_inline_geometry_at_all_scales() {
+    let mut app = setup();
+    let mut win = app.open_window_with_options(frame(), |_, _| ExactPopupProbe {
+        use_deferred: false,
+        measured: Rc::new(Cell::new(Bounds::default())),
+    });
+    for scale in [1., 1.5, 2.] {
+        win.simulate_scale_factor_change(scale);
+        win.update(|v, _, cx| {
+            v.use_deferred = false;
+            cx.notify();
+        });
+        win.draw();
+        let inline = win.read(|v, _| v.measured.get());
+        assert!(inline.size.width > px(80.) && inline.size.height > px(40.));
+        win.update(|v, _, cx| {
+            v.use_deferred = true;
+            cx.notify();
+        });
+        win.draw();
+        let deferred = win.read(|v, _| v.measured.get());
+        assert_eq!(deferred, inline, "scale {scale}");
+        win.update(|_, w, cx| assert_eq!(w.simulate_next_frame(cx), 0));
+    }
+}
+
+#[test]
+fn changing_retained_content_moves_only_popup_focus_and_keeps_original_return_target() {
+    let mut app = setup();
+    let closed = Rc::new(Cell::new(0));
+    let counter = closed.clone();
+    let first = app.new_entity(|cx| Content {
+        focus: cx.focus_handle(),
+        count: 0,
+    });
+    let second = app.new_entity(|cx| Content {
+        focus: cx.focus_handle(),
+        count: 0,
+    });
+    let old = Bounds::new(p(30., 55.), size(px(50.), px(20.)));
+    let mut win = app.open_window_with_options(frame(), |_, cx| {
+        let popup = cx.new(|cx| {
+            let mut popup = DropDownPopup::new();
+            popup.set_focusable_content(first.clone(), cx);
+            popup.on_closed = Some(Rc::new(move || counter.set(counter.get() + 1)));
+            popup
+        });
+        RetainedPopupHost {
+            popup,
+            before: cx.focus_handle(),
+            unrelated: cx.focus_handle(),
+        }
+    });
+    win.draw();
+    win.update(|host, w, cx| {
+        host.before.focus(w, cx);
+        host.popup
+            .update(cx, |popup, cx| popup.popup_for(old, 3., w, cx));
+        assert!(first.focus_handle(cx).is_focused(w));
+    });
+    win.draw();
+    win.update(|host, w, cx| {
+        host.popup.update(cx, |popup, cx| {
+            popup.set_focusable_content(second.clone(), cx);
+            popup.popup_for(old, 3., w, cx);
+        });
+        assert!(second.focus_handle(cx).is_focused(w));
+        host.popup.update(cx, |popup, cx| {
+            popup.set_focusable_content(second.clone(), cx);
+            popup.popup_for(old, 3., w, cx);
+        });
+        assert!(second.focus_handle(cx).is_focused(w));
+    });
+    win.draw();
+    assert_eq!(closed.get(), 0);
+    win.simulate_keystroke("escape");
+    assert!(win.read(|host, cx| host.popup.read(cx).is_open()));
+    win.draw();
+    win.simulate_keystroke("escape");
+    assert!(!win.read(|host, cx| host.popup.read(cx).is_open()));
+    win.update(|host, w, _| assert!(host.before.is_focused(w)));
+    assert_eq!(closed.get(), 1);
+}
+
+struct DropdownPositionComparison {
+    base: bool,
+    bounds: Rc<Cell<Bounds<Pixels>>>,
+}
+impl Render for DropdownPositionComparison {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        use lawn_toolkit::ui::popup_host::{PopupAttachment, PopupScope, deferred_popup};
+        let bounds = self.bounds.clone();
+        let body = div().w(px(252.)).h(px(127.));
+        let measured = div()
+            .on_children_prepainted(move |children, _, _| {
+                if let Some(first) = children.first() {
+                    bounds.set(*first);
+                }
+            })
+            .child(body);
+        // Same rounded rectangle from the original DropDownPopup:
+        // (9.6,391.6,50.2,20.2), gap3.
+        let overlay = if self.base {
+            deferred_popup(
+                measured,
+                PopupAttachment::Below(Bounds::new(p(9.6, 391.6), size(px(50.2), px(20.2))), 3.),
+                px(0.),
+                PopupScope::WindowOnly,
+                cx,
+            )
+        } else {
+            gpui::deferred(
+                gpui::anchored()
+                    .attach(
+                        Bounds::new(p(10., 389.), size(px(51.), px(27.))),
+                        gpui::Anchor::BottomLeft,
+                    )
+                    .child(measured),
+            )
+            .with_priority(2)
+            .into_any_element()
+        };
+        div().size_full().child(overlay)
+    }
+}
+
+#[test]
+fn base_positioner_matches_original_in_window_device_rect_for_flipped_dropdown() {
+    let mut app = setup();
+    let mut win = app.open_window_with_options(frame(), |_, _| DropdownPositionComparison {
+        base: false,
+        bounds: Rc::new(Cell::new(Bounds::default())),
+    });
+    for scale in [1., 1.5, 2.] {
+        win.simulate_scale_factor_change(scale);
+        win.update(|probe, _, cx| {
+            probe.base = false;
+            cx.notify();
+        });
+        win.draw();
+        let legacy = win.read(|v, _| v.bounds.get());
+        win.update(|probe, _, cx| {
+            probe.base = true;
+            cx.notify();
+        });
+        win.draw();
+        let base = win.read(|v, _| v.bounds.get());
+        let device_rect = |b: Bounds<Pixels>| {
+            [b.left(), b.top(), b.right(), b.bottom()]
+                .map(|p| (f32::from(p) * scale).round() as i32)
+        };
+        assert_eq!(
+            device_rect(base),
+            device_rect(legacy),
+            "scale {scale}, base={base:?}, legacy={legacy:?}"
+        );
+    }
+}
+
+#[test]
+fn repeated_explicit_open_remeasures_retained_popup_with_same_measure_and_anchor() {
+    let mut app = setup();
+    let desired = Rc::new(Cell::new(size(px(120.), px(60.))));
+    let dimensions = desired.clone();
+    let measured = Rc::new(Cell::new(0));
+    let measure_calls = measured.clone();
+    let closed = Rc::new(Cell::new(0));
+    let close_calls = closed.clone();
+    let anchor = Bounds::new(p(30., 55.), size(px(50.), px(20.)));
+    let mut win = app.open_window_with_options(frame(), |_, cx| {
+        let popup = cx.new(|_| {
+            let mut popup = DropDownPopup::new();
+            popup.set_measure(Some(Rc::new(move |_, _| {
+                measure_calls.set(measure_calls.get() + 1);
+                dimensions.get()
+            })));
+            popup.on_closed = Some(Rc::new(move || close_calls.set(close_calls.get() + 1)));
+            popup
+        });
+        RetainedPopupHost {
+            popup,
+            before: cx.focus_handle(),
+            unrelated: cx.focus_handle(),
+        }
+    });
+    win.draw();
+    win.update(|host, w, cx| {
+        host.before.focus(w, cx);
+        host.popup
+            .update(cx, |popup, cx| popup.popup_for(anchor, 3., w, cx));
+    });
+    win.draw();
+    assert_eq!(
+        win.read(|host, cx| host.popup.read(cx).surface_bounds().unwrap().size),
+        size(px(120.), px(60.))
+    );
+    let before = measured.get();
+    let focus = win.update(|_, w, cx| w.focused(cx).unwrap());
+    desired.set(size(px(210.), px(95.)));
+    // The retained Entity and Rc callback are unchanged. The explicit opening
+    // request must still schedule a new measurement without a fake close.
+    win.update(|host, w, cx| {
+        host.popup
+            .update(cx, |popup, cx| popup.popup_for(anchor, 3., w, cx));
+        assert!(focus.is_focused(w));
+    });
+    win.draw();
+    assert_eq!(
+        win.read(|host, cx| host.popup.read(cx).surface_bounds().unwrap().size),
+        size(px(210.), px(95.))
+    );
+    assert!(measured.get() > before);
+    assert_eq!(closed.get(), 0);
+    win.update(|_, w, cx| assert_eq!(w.simulate_next_frame(cx), 0));
+}
