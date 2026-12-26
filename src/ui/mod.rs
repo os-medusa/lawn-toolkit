@@ -122,6 +122,8 @@ pub mod text_context;
 pub mod text_layout;
 pub mod thumbnail_cache;
 pub mod toast;
+#[cfg(feature = "gpui-fast")]
+pub mod tooltip;
 pub mod touch;
 pub mod view;
 pub mod view_underlay;

@@ -78,3 +78,6 @@ mod gpui_pagination_bar_test;
 
 #[path = "gpui_split_view_test.rs"]
 mod gpui_split_view_test;
+
+#[path = "gpui_tooltip_content_test.rs"]
+mod gpui_tooltip_content_test;
