@@ -26,7 +26,7 @@ adopted components. No additional runtime or gpui-component is required.
 | Select, Combobox | Native Lawn ComboBox/RowComboBox and menu surface kept. |
 | Dialog, AlertDialog, Sheet, HoverCard | Separate surface policy and lifetime review required. Do not replace native DialogWindow or native popups with these overlays as a visual shortcut. |
 | Toast, ToastManager, ToastStack | Existing timing, overflow and accessible purpose differ. Retain Lawn lifecycle. |
-| Tree, VirtualList, selection | Base Tree is a separate virtualized view; no automatic replacement of Lawn ListView. Its rendered rows are indexed, selection/expansion are projected but disabled/active-descendant projection needs qualification (source audit below). |
+| Tree, VirtualList, selection | Base Tree is a separate virtualized view; no automatic replacement of Lawn ListView. Native GPUI probe reproduced unstable row identity and incomplete disabled/active-descendant semantics; defer the adapter (details below). |
 | Toolbar, ToolbarGroup | Passive grouping is available, but whole-toolbar arrow navigation needs native focus isolation before adoption (source audit below). |
 | GridLayout, GridItem, GridArea | Interactive persisted drag/resize grid, not a substitute for CellLayout's intrinsic row/column/grid measurement. Keyboard initialization is private in pinned release. Candidate only for a real editable dashboard. |
 | Dock module | In-window pane docking/tab-area infrastructure, not Lawn Dock's Wayland layer-shell, foreign window and launcher integration. No system-shell behavior is implied by the name. |
@@ -65,6 +65,33 @@ claims of a reproduced hardware failure.
 * `grid_layout/mod.rs::init` binds move/resize and Tab/Escape actions using
   private initialization. Its persistent cell layout is intentionally
   distinct from the existing passive intrinsic sizing and allocation.
+
+## Native Tree qualification result
+
+A standalone GPUI TestApp probe used the exact pinned Tree, initialized only
+Tree's test keybindings, and rendered a collapsed folder, a disabled item
+and a second leaf. The observed accessibility tree and actual Right/Down
+key dispatch establish the following:
+
+* Expanding the folder changes the existing second leaf's AccessKit id.
+  Worse, the newly revealed child reuses the disabled item's old id.
+  Stable domain identity is not preserved across visible index shifts.
+* The disabled row omits the disabled semantic flag. Programmatic
+  single-selection through `set_selected_index` accepts it; the rendered
+  TreeItem then reports selected. This is not the behavior promised by
+  multi-selection's disabled filter.
+* Right expands and Down selects the child, but accessibility focus remains
+  on the Tree container; the selected child has no active-descendant focus
+  projection. Selection changing is not the same as announcing focus.
+
+The probe passed as a reproduction, not as an adoption gate. No production
+Tree wrapper is shipped. Recommended upstream changes: key TreeItem by
+stable unique item identity, apply the existing disabled semantic wrapper,
+validate single-selection indexes and disabled entries, and project
+keyboard lead to the selected visible TreeItem using GPUI's
+`aria_active_descendant` pattern. Expose an accessible name on the root.
+Then rerun keyboard/identity/a11y tests, including collapse, virtualization,
+multiple selection and reordered inputs, before wiring to real file actions.
 
 ## Next gates
 
