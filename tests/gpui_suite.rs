@@ -12,8 +12,8 @@ mod gpui_image_view_test;
 mod gpui_menu_test;
 #[path = "gpui_platform_test.rs"]
 mod gpui_platform_test;
-#[path = "gpui_retained_bitmap_test.rs"]
-mod gpui_retained_bitmap_test;
+// The retained-bitmap test installs a process-global mock dynamic texture
+// backend; it runs as its own Cargo target, not alongside real GPU captures.
 #[path = "gpui_scroll_test.rs"]
 mod gpui_scroll_test;
 #[path = "gpui_text_area_test.rs"]

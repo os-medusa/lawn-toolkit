@@ -77,7 +77,7 @@ The original C++ color calculations and provider produced the 150 ARGB values
 The Rust regression test compares every value exactly, including alpha.
 The default feature enables GPUI Fast's native color conversion and application
 theme state and controls; no-default-features runs model/geometry tests without GPUI.
-The optional gpui-test-support feature enables actual GPUI test-window input and rendering tests. The test harness groups modules into model_suite and gpui_suite to avoid linking GPUI for every source test file; use test name filters to run specific modules. i18n_test remains separate for isolated gettext subprocess verification. They use GPUI's test platform; native Wayland compositor appearance is not covered.
+The optional gpui-test-support feature enables actual GPUI test-window input and rendering tests. The test harness groups modules into model_suite and gpui_suite to avoid linking GPUI for every source test file; use test name filters to run specific modules. i18n_test remains separate for isolated gettext subprocess verification. The retained-bitmap mock uses a separate test binary because GPUI installs its dynamic-texture backend only once per process; mixing it with gallery GPU captures would replace the test's intended environment. They use GPUI's test platform; native Wayland compositor appearance is not covered.
 
 See [all upstream module coverage](docs/port-status.md), [base utilities](docs/base-port.md), [segmented controls](docs/segmented-controls.md), [scrolling](docs/scrolling.md) and [text fields](docs/text-fields.md) for module usage and known gaps. The source module notes identify further differences from Cutefish. The port uses ICU segmentation for grapheme and word boundaries.
 

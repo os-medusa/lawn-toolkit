@@ -81,6 +81,13 @@ name = "gpui_suite"
 path = "tests/gpui_suite.rs"
 required-features = ["gpui-test-support"]
 
+# Its mock dynamic-texture platform is immutable after the first installation.
+# Isolate it from gallery-capture tests that install the real GPU backend.
+[[test]]
+name = "gpui_retained_bitmap_test"
+path = "tests/gpui_retained_bitmap_test.rs"
+required-features = ["gpui-test-support"]
+
 [[test]]
 name = "i18n_test"
 path = "tests/i18n_test.rs"
