@@ -5,7 +5,7 @@ use lawn_toolkit::ui::{
     dialog_window::{AlertLayout, DialogLayout, pressed_accent},
     file_chooser::{FileChooser, FileChooserError, Filter, Mode},
     geometry::{Color, RectF, SizeF},
-    toast::{BubbleLife, NORMAL, arrange},
+    toast::{BubbleTiming, NORMAL, arrange},
 };
 use std::time::{Duration as D, Instant};
 #[test]
@@ -85,21 +85,21 @@ fn dialog_header_and_about_wrap_geometry_follow_source() {
 #[test]
 fn toast_restarts_timeout_on_leave_and_closes_from_current_opacity() {
     let now = Instant::now();
-    let mut t = BubbleLife::new(now, NORMAL);
-    assert_eq!(t.progress(now), 0.);
-    assert_eq!(t.progress(now + D::from_millis(200)), 0.5);
-    assert_eq!(t.progress(now + D::from_millis(400)), 1.);
+    let mut t = BubbleTiming::new(now, NORMAL);
+    assert_eq!(t.progress(now, false), 0.);
+    assert_eq!(t.progress(now + D::from_millis(200), false), 0.5);
+    assert_eq!(t.progress(now + D::from_millis(400), false), 1.);
     t.hovered(true, now + D::from_secs(2));
     assert!(!t.expired(now + D::from_secs(22)));
     t.hovered(false, now + D::from_secs(23));
     assert!(!t.expired(now + D::from_secs(29)));
     assert!(t.expired(now + D::from_secs(30)));
-    let mut t = BubbleLife::new(now, NORMAL);
+    let mut t = BubbleTiming::new(now, NORMAL);
     let mid = now + D::from_millis(200);
-    t.close(mid);
-    assert_eq!(t.progress(mid), 0.5);
-    assert_eq!(t.progress(mid + D::from_millis(200)), 0.25);
-    assert!(t.finished(mid + D::from_millis(400)));
+    t.begin_exit(mid);
+    assert_eq!(t.progress(mid, true), 0.5);
+    assert_eq!(t.progress(mid + D::from_millis(200), true), 0.25);
+    assert_eq!(t.progress(mid + D::from_millis(400), true), 0.0);
     let r = arrange(
         SizeF {
             width: 300.,

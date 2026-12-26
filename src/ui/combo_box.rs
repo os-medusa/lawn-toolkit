@@ -36,7 +36,6 @@ pub struct ComboBox {
     focus: OnceCell<FocusHandle>,
     menu: Option<Entity<Menu>>,
     menu_subscription: Option<Subscription>,
-    open: Rc<Cell<bool>>,
     bounds: Rc<Cell<Bounds<Pixels>>>,
     pressed: bool,
     hovered: bool,
@@ -62,7 +61,6 @@ impl ComboBox {
             focus: OnceCell::new(),
             menu: None,
             menu_subscription: None,
-            open: Rc::default(),
             bounds: Rc::default(),
             pressed: false,
             hovered: false,
@@ -79,8 +77,12 @@ impl ComboBox {
             .get(self.current as usize)
             .map_or("", String::as_str)
     }
-    pub fn is_menu_open(&self) -> bool {
-        self.open.get()
+    /// Query the menu entity itself; a compositor or input dismissal must not
+    /// leave a second flag in the trigger claiming that it is still open.
+    pub fn is_menu_open(&self, cx: &App) -> bool {
+        self.menu
+            .as_ref()
+            .is_some_and(|menu| menu.read(cx).is_open())
     }
     pub fn is_editable(&self) -> bool {
         self.field.is_some()
@@ -104,7 +106,7 @@ impl ComboBox {
         }
     }
     pub fn set_items(&mut self, items: Vec<String>, w: &mut Window, cx: &mut App) {
-        if self.is_menu_open()
+        if self.is_menu_open(cx)
             && self.items != items
             && let Some(menu) = &self.menu
         {
@@ -231,7 +233,7 @@ impl ComboBox {
         if !self.enabled {
             return;
         }
-        if self.is_menu_open() {
+        if self.is_menu_open(cx) {
             if let Some(m) = &self.menu {
                 m.update(cx, |m, c| m.close(w, c))
             }
@@ -255,13 +257,14 @@ impl ComboBox {
                 m.set_item_font_family(i, text);
             }
         }
-        let open = self.open.clone();
-        m.on_closed = Some(Rc::new(move || open.set(false)));
         let menu = cx.new(|_| m);
         self.menu_subscription =
             Some(
-                cx.subscribe_in(&menu, w, |owner, _, event: &MenuEvent, w, cx| {
+                cx.subscribe_in(&menu, w, |owner, source, event: &MenuEvent, w, cx| {
                     let this = owner.combo();
+                    if this.menu.as_ref() != Some(source) {
+                        return; // ignore an event queued by a replaced menu
+                    }
                     if let MenuEvent::Activated(index) = event
                         && let [i] = index[..]
                     {
@@ -273,7 +276,6 @@ impl ComboBox {
                     cx.notify();
                 }),
             );
-        self.open.set(true);
         menu.update(cx, |m, c| m.popup_for(bounds, 3., keyboard, w, c));
         self.menu = Some(menu);
         cx.notify();
@@ -306,12 +308,9 @@ impl ComboBox {
         } else {
             color(ColorId::ComboBoxBackground)
         };
+        let open = self.is_menu_open(cx);
         let mut face = div()
-            .id("combo-box")
-            .role(Role::ComboBox)
-            .aria_expanded(self.is_menu_open())
-            .aria_disabled(!enabled)
-            .aria_label(self.current_text().to_owned())
+            .id("combo-face")
             .relative()
             .flex()
             .items_center()
@@ -319,15 +318,16 @@ impl ComboBox {
             .h(s.height)
             .rounded(px(theme.small_radius as f32));
         if !row {
-            face = face.bg(bg).border_1().border_color(
-                if enabled && (focused || self.is_menu_open()) {
+            face = face
+                .bg(bg)
+                .border_1()
+                .border_color(if enabled && (focused || open) {
                     color(ColorId::ComboBoxFocusBorder)
                 } else {
                     bg
-                },
-            );
-        } else if enabled && (self.hovered || self.is_menu_open()) {
-            face = face.bg(color(if self.is_menu_open() {
+                });
+        } else if enabled && (self.hovered || open) {
+            face = face.bg(color(if open {
                 ColorId::RowComboBoxOpen
             } else {
                 ColorId::RowComboBoxHovered
@@ -444,7 +444,7 @@ impl ComboBox {
             )
             .capture_key_down(cx.listener(move |this, e: &KeyDownEvent, w, cx| {
                 let v = this.combo();
-                if !v.enabled || v.is_menu_open() {
+                if !v.enabled || v.is_menu_open(cx) {
                     return;
                 }
                 let key = e.keystroke.key.as_str();
@@ -471,6 +471,43 @@ impl ComboBox {
                 }
             }));
         let bounds = self.bounds.clone();
+        // Base owns the semantic select and its platform accessibility actions.
+        // It is controlled by the existing menu, not a second PopoverState.
+        // Do not give it a focus handle: popup focus/restore belongs to Menu,
+        // while the actual trigger (or editable field) is the single tab stop.
+        let owner = cx.weak_entity();
+        let set_open = move |requested, w: &mut Window, cx: &mut App| {
+            let _ = owner.update(cx, |owner, cx| {
+                let combo = owner.combo();
+                if combo.is_menu_open(cx) != requested {
+                    combo.toggle(true, w, cx);
+                }
+            });
+        };
+        let title = self.current_text().to_owned();
+        let select = if editable {
+            gpui_base::Combobox::new("combo-box")
+                .open(open)
+                .disabled(!enabled)
+                .accessibility_label(title.clone())
+                .accessibility_value(title)
+                .on_open_change(set_open)
+                .w(s.width)
+                .h(s.height)
+                .child(face)
+                .into_any_element()
+        } else {
+            gpui_base::Select::new("combo-box")
+                .open(open)
+                .disabled(!enabled)
+                .accessibility_label(title.clone())
+                .accessibility_value(title)
+                .on_open_change(set_open)
+                .w(s.width)
+                .h(s.height)
+                .child(face)
+                .into_any_element()
+        };
         let mut container = div()
             .relative()
             .w(s.width)
@@ -480,7 +517,7 @@ impl ComboBox {
                     bounds.set(*b);
                 }
             })
-            .child(face);
+            .child(select);
         if let Some(menu) = &self.menu {
             container = container.child(menu.clone());
         }

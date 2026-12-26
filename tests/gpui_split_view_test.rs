@@ -6,7 +6,7 @@ use gpui::{
 };
 use lawn_toolkit::ui::{
     self,
-    split_view::{SplitViewState, horizontal_split, split_panel, vertical_split},
+    resizable::{ResizableState, h_resizable, resizable_panel, v_resizable},
 };
 use std::{
     cell::{Cell, RefCell},
@@ -15,7 +15,7 @@ use std::{
 };
 
 struct Host {
-    state: Entity<SplitViewState>,
+    state: Entity<ResizableState>,
     axis: Axis,
     callbacks: Rc<RefCell<Vec<Vec<f32>>>>,
     renders: Rc<Cell<usize>>,
@@ -27,7 +27,7 @@ impl Host {
         renders: Rc<Cell<usize>>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let state = cx.new(|_| SplitViewState::default());
+        let state = cx.new(|_| ResizableState::default());
         cx.observe(&state, |_, _, cx| cx.notify()).detach();
         Self {
             state,
@@ -37,7 +37,7 @@ impl Host {
         }
     }
 }
-fn sizes(state: &SplitViewState) -> Vec<f32> {
+fn sizes(state: &ResizableState) -> Vec<f32> {
     state.sizes().iter().map(|s| f32::from(*s)).collect()
 }
 impl Render for Host {
@@ -45,19 +45,19 @@ impl Render for Host {
         self.renders.set(self.renders.get() + 1);
         let callbacks = self.callbacks.clone();
         match self.axis {
-            Axis::Horizontal => horizontal_split("split"),
-            Axis::Vertical => vertical_split("split"),
+            Axis::Horizontal => h_resizable("split"),
+            Axis::Vertical => v_resizable("split"),
         }
         .with_state(&self.state)
         .child(
-            split_panel()
+            resizable_panel()
                 .size(px(160.))
                 .size_range(px(120.)..px(220.))
                 .fixed()
                 .child(div().size_full().bg(gpui::rgb(0x455565))),
         )
         .child(
-            split_panel()
+            resizable_panel()
                 .size_range(px(100.)..px(600.))
                 .child(div().size_full().bg(gpui::rgb(0x697985))),
         )

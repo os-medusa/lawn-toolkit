@@ -8,7 +8,7 @@ use gpui::{
     AppContext, Context, HeadlessAppContext, IntoElement, ObjectFit, ParentElement, Render, Styled,
     StyledImage, Window, div, px, size,
 };
-use lawn_toolkit::ui::{self, geometry::Color, user_avatar::account_badge};
+use lawn_toolkit::ui::{self, geometry::Color, avatar::account_badge};
 use std::{path::PathBuf, sync::Arc};
 struct Host {
     old: bool,

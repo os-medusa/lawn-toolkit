@@ -3,7 +3,7 @@
 //! Slider cases include Cutefish's controls_test.cpp test vectors.
 use lawn_toolkit::ui::{
     geometry::{PointF, RectF, SizeF},
-    progress_bar::ProgressBar,
+    progress::ProgressModel,
     slider::{Slider, SnapMode},
 };
 use std::{cell::RefCell, rc::Rc};
@@ -160,7 +160,7 @@ fn disabled_and_continuous_key_behavior() {
 
 #[test]
 fn progress_clamps_and_never_draws_a_fill_smaller_than_a_dot() {
-    let mut p = ProgressBar::new();
+    let mut p = ProgressModel::new();
     let sz = p.size_hint();
     assert_eq!(sz, size(200., 6.));
     assert_eq!(p.fill_rect(sz, 0.), None);
@@ -184,7 +184,7 @@ fn progress_clamps_and_never_draws_a_fill_smaller_than_a_dot() {
 
 #[test]
 fn indeterminate_progress_covers_a_third_and_retains_the_value() {
-    let mut p = ProgressBar::new();
+    let mut p = ProgressModel::new();
     p.set_value(0.75);
     p.set_indeterminate(true);
     let sz = size(120., 6.);
@@ -205,7 +205,7 @@ fn indeterminate_progress_covers_a_third_and_retains_the_value() {
 
 #[test]
 fn busy_indicator_turns_restarts_and_stops_when_hidden() {
-    use lawn_toolkit::ui::progress_bar::BusyIndicator;
+    use lawn_toolkit::ui::progress::BusyIndicator;
     use std::time::Duration;
     let mut busy = BusyIndicator::new();
     assert_eq!(busy.size_hint(), size(22., 22.));

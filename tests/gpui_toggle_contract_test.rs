@@ -102,8 +102,8 @@ impl Render for Host {
         // not currently expose an arbitrary child-content slot.
         div()
             .size_full()
-            .on_key_down(move |e: &KeyDownEvent, _, cx| {
-                if !e.keystroke.modifiers.modified()
+            .on_key_down(move |e: &KeyDownEvent, w, cx| {
+                if !w.default_prevented() && !e.keystroke.modifiers.modified()
                     && matches!(e.keystroke.key.as_str(), "enter" | "return" | "kp_enter")
                 {
                     confirmations.set(confirmations.get() + 1);
@@ -136,7 +136,7 @@ fn up(key: &'static str) -> KeyUpEvent {
 }
 
 #[test]
-fn lawn_toggles_leave_enter_to_parent_and_activate_only_space_release() {
+fn base_toggles_own_enter_and_space_but_not_return_aliases() {
     for kind in [Kind::Check, Kind::Radio, Kind::Switch] {
         let mut app = TestApp::new();
         app.update(ui::init);
@@ -159,23 +159,30 @@ fn lawn_toggles_leave_enter_to_parent_and_activate_only_space_release() {
         assert_eq!(changes.borrow().as_slice(), &[true], "{kind:?}");
         changes.borrow_mut().clear();
 
-        for (i, key) in ["enter", "return", "kp_enter"].into_iter().enumerate() {
+        w.simulate_event(down("enter"));
+        assert_eq!(confirmations.get(), 0);
+        assert!(changes.borrow().is_empty());
+        w.simulate_event(up("enter"));
+        assert_eq!(changes.borrow().as_slice(), &[true]);
+        w.update(|h, _, cx| h.control.reset(cx));
+        w.draw();
+        changes.borrow_mut().clear();
+        for (i, key) in ["return", "kp_enter"].into_iter().enumerate() {
             w.simulate_event(down(key));
             assert_eq!(confirmations.get(), i + 1, "{kind:?} {key}");
-            assert!(changes.borrow().is_empty(), "{kind:?} {key}");
             w.simulate_event(up(key));
             assert!(changes.borrow().is_empty(), "{kind:?} {key}");
         }
         w.simulate_event(down("space"));
-        assert!(changes.borrow().is_empty(), "{kind:?}");
+        assert!(changes.borrow().is_empty());
         w.simulate_event(up("space"));
-        assert_eq!(changes.borrow().as_slice(), &[true], "{kind:?}");
-        assert_eq!(confirmations.get(), 3, "{kind:?}");
+        assert_eq!(changes.borrow().as_slice(), &[true]);
+        assert_eq!(confirmations.get(), 2);
         w.update(|h, _, cx| h.control.disable(cx));
         w.draw();
-        assert!(w.update(|_, w, cx| w.focused(cx).is_none()), "{kind:?}");
+        assert!(w.update(|_, w, cx| w.focused(cx).is_some()));
         w.simulate_event(down("space"));
         w.simulate_event(up("space"));
-        assert_eq!(changes.borrow().as_slice(), &[true], "{kind:?}");
+        assert_eq!(changes.borrow().as_slice(), &[true]);
     }
 }

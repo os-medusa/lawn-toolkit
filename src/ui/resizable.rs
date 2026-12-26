@@ -8,9 +8,7 @@ use gpui_base::{ResizeHandleRenderer, ResizeHandleState};
 use std::rc::Rc;
 
 pub use gpui_base::{
-    ResizablePanel as SplitPanel, ResizablePanelEvent as SplitPanelEvent,
-    ResizablePanelGroup as SplitView, ResizableState as SplitViewState,
-    resizable_panel as split_panel,
+    ResizablePanel, ResizablePanelEvent, ResizablePanelGroup, ResizableState, resizable_panel,
 };
 
 /// A one-device-pixel Lawn separator, highlighted during hover and drag.
@@ -38,10 +36,10 @@ fn lawn_handle() -> ResizeHandleRenderer {
 }
 /// Construct a split view with side-by-side panels in the Lawn style.
 /// Use `with_state` to bind the application's single Base sizing entity.
-pub fn horizontal_split(id: impl Into<ElementId>) -> SplitView {
+pub fn h_resizable(id: impl Into<ElementId>) -> ResizablePanelGroup {
     gpui_base::h_resizable(id).with_handle_appearance(lawn_handle())
 }
 /// Construct a split view with stacked panels in the Lawn style.
-pub fn vertical_split(id: impl Into<ElementId>) -> SplitView {
+pub fn v_resizable(id: impl Into<ElementId>) -> ResizablePanelGroup {
     gpui_base::v_resizable(id).with_handle_appearance(lawn_handle())
 }

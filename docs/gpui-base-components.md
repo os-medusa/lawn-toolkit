@@ -1,5 +1,7 @@
 # gpui-base component integration
 
+> Historical compatibility audit of the original Lawn GUI API. The Base-first migration intentionally changes standard-control event semantics and names without preserving the old GUI API. See [current standard controls](base-controls.md), [inputs](base-inputs.md), [collections](base-collections.md), and [migration policy](base-first-migration.md). Previously recorded qualifications do not validate the new migration.
+
 ## Dependency and ownership invariants
 
 The `gpui-fast` feature uses exactly gpui-fast 0.1.24 and gpui-base
@@ -11,9 +13,12 @@ notice, native Wayland adapter and shared popup placement details.
 - The Lawn `Theme`, `ColorProvider`, Label, native window and input
   contracts remain authoritative. Styling a Base primitive is not a second
   application theme or runtime.
-- Do not call the full `gpui_base::init` merely to use a widget. It installs
-  global focus, dialog, input and reduced-motion policy. The qualified
-  components below do not need it.
+- Applications call Lawn `ui::init` once. It initializes the pinned Base
+  runtime once and projects the Lawn Theme and ColorProvider into its
+  semantic tokens. Never call `gpui_base::init` separately; it installs
+  global focus, dialog, input and reduced-motion policy. Ordinary windows
+  using Base-managed overlays explicitly attach Base Root; native Wayland
+  popup and shell roles keep the Lawn transport and authority.
 - Prefer a single public Base state/activation owner for new controls.
   When preserving an existing Lawn control, use passive Base semantics
   or an equivalent public helper. Do not layer another key or pointer

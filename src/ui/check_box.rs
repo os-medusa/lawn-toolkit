@@ -198,130 +198,48 @@ impl ToggleEvents for RadioButton {
 #[cfg(feature = "gpui-fast")]
 mod native {
     use super::*;
-    use crate::ui::{
-        color_id::ColorId,
-        color_provider::ColorProvider,
-        toggle_control::native::{color, focus, render},
-    };
-    use gpui::{App, Div, Role, Window, div, prelude::*, px, svg};
-    const RADIUS: f32 = 6.;
-    const CHECK_SIZE: f32 = 14.;
-    const RING_INSET: f32 = 3.;
+    use crate::ui::{controls, toggle_control::native::focus};
+    use gpui::{App, Context, Focusable, Render, Window, prelude::*, px};
 
-    fn paint_plate(widget: &ToggleControl, radio: bool, focused: bool, cx: &App) -> Div {
-        let on = widget.is_checked();
-        let enabled = widget.is_enabled();
-        let radius = if radio {
-            INDICATOR.width as f32 / 2.
-        } else {
-            RADIUS
-        };
-        let colors = ColorProvider::current(cx);
-        let c = |id| color(colors.get(id));
-        let mut root = div()
-            .relative()
-            .flex_none()
-            .size(px(20.))
-            .opacity(if enabled { 1. } else { 0.45 });
-        if focused {
-            root = root.child(
-                div()
-                    .absolute()
-                    .inset(px(-RING_INSET))
-                    .rounded(px(radius + RING_INSET))
-                    .border_2()
-                    .border_color(c(ColorId::ToggleFocusRing)),
-            );
-        }
-        root = root.child(
-            div()
-                .absolute()
-                .inset_0()
-                .rounded(px(radius))
-                .bg(c(if on {
-                    ColorId::ToggleBackgroundChecked
-                } else {
-                    ColorId::ToggleBackground
-                }))
-                .border_1()
-                .border_color(c(if on {
-                    ColorId::ToggleBorderChecked
-                } else {
-                    ColorId::ToggleBorder
-                })),
-        );
-        if !radio {
-            root = root.child(
-                div()
-                    .absolute()
-                    .inset(px(1.))
-                    .rounded(px(radius - 1.))
-                    .border_1()
-                    .border_color(c(if on {
-                        ColorId::CheckBoxInnerEdgeChecked
-                    } else {
-                        ColorId::CheckBoxInnerEdge
-                    })),
-            );
-            if on {
-                let offset = (INDICATOR.width as f32 - CHECK_SIZE) / 2.;
-                root = root.child(
-                    svg()
-                        .data(include_bytes!("../../data/icons/check.svg"))
-                        .absolute()
-                        .left(px(offset))
-                        .top(px(offset))
-                        .size(px(CHECK_SIZE))
-                        .text_color(if enabled {
-                            c(ColorId::ToggleMark)
-                        } else {
-                            color(colors.theme().disabled_text)
-                        }),
-                );
-            }
-        } else if on {
-            root = root.child(
-                div()
-                    .absolute()
-                    .left(px(6.))
-                    .top(px(6.))
-                    .size(px(8.))
-                    .rounded(px(4.))
-                    .bg(c(ColorId::ToggleMark)),
-            );
-        }
-        root
+    impl Focusable for CheckBox {
+        fn focus_handle(&self, cx: &App) -> gpui::FocusHandle { focus(self, cx) }
     }
-    impl gpui::Focusable for CheckBox {
-        fn focus_handle(&self, cx: &App) -> gpui::FocusHandle {
-            focus(self, cx)
-        }
-    }
-    impl gpui::Focusable for RadioButton {
-        fn focus_handle(&self, cx: &App) -> gpui::FocusHandle {
-            focus(self, cx)
-        }
+    impl Focusable for RadioButton {
+        fn focus_handle(&self, cx: &App) -> gpui::FocusHandle { focus(self, cx) }
     }
     impl Render for CheckBox {
-        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            let focused = self.is_enabled()
-                && focus(self, cx).is_focused(window)
-                && window.last_input_was_keyboard();
-            let indicator = paint_plate(self, false, focused, cx);
-            render(self, indicator, Role::CheckBox, window, cx)
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let entity = cx.weak_entity();
+            let pad = self.padding();
+            controls::checkbox("toggle-control", self.text().to_string(), self.is_checked(), !self.is_enabled(), cx)
+                .pl(px(pad.left as f32)).pr(px(pad.right as f32)).pt(px(pad.top as f32)).pb(px(pad.bottom as f32))
+                .min_h(px((20. + pad.vertical()) as f32))
+                .track_focus(&focus(self, cx))
+                .on_change(move |state, _, _, cx| {
+                    let _ = entity.update(cx, |s, cx| {
+                        s.set_checked(state == controls::CheckboxState::Checked);
+                        s.emit_toggled();
+                        cx.notify();
+                    });
+                })
         }
     }
     impl Render for RadioButton {
-        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             self.0.view.set(Some(cx.entity_id()));
             for id in self.0.redraw.borrow_mut().drain(..) {
                 App::notify(cx, id);
             }
-            let focused = self.is_enabled()
-                && focus(self, cx).is_focused(window)
-                && window.last_input_was_keyboard();
-            let indicator = paint_plate(self, true, focused, cx);
-            render(self, indicator, Role::RadioButton, window, cx)
+            let entity = cx.weak_entity();
+            let pad = self.padding();
+            controls::radio("toggle-control", self.text().to_string(), self.is_checked(), !self.is_enabled(), cx)
+                .pl(px(pad.left as f32)).pr(px(pad.right as f32)).pt(px(pad.top as f32)).pb(px(pad.bottom as f32))
+                .min_h(px((20. + pad.vertical()) as f32)).track_focus(&focus(self, cx))
+                .on_change(move |checked, _, _, cx| {
+                    if checked {
+                        let _ = entity.update(cx, |s, cx| { s.toggle(); cx.notify(); });
+                    }
+                })
         }
     }
 }

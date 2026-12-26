@@ -11,7 +11,7 @@ use lawn_toolkit::ui::{
 use std::{cell::RefCell, rc::Rc};
 
 #[test]
-fn switch_toggles_by_pointer_and_space_not_programmatic_changes() {
+fn switch_model_emits_for_activation_not_programmatic_changes() {
     let s = Switch::new("Wi-Fi");
     let events = Rc::new(RefCell::new(vec![]));
     s.on_toggled({
@@ -29,10 +29,8 @@ fn switch_toggles_by_pointer_and_space_not_programmatic_changes() {
         .height,
         36.
     );
-    assert!(s.pointer_press(true));
-    assert!(s.pointer_release(true));
-    assert!(s.key_press(true, true));
-    assert!(s.key_release(true));
+    s.toggle();
+    s.toggle();
     s.set_checked(true);
     s.set_checked(true);
     assert_eq!(&*events.borrow(), &[true, false]);
@@ -98,27 +96,6 @@ fn padding_and_centering_match_original() {
     );
 }
 #[test]
-fn cancelled_and_modified_input_does_not_toggle() {
-    let cb = CheckBox::default();
-    assert!(!cb.pointer_press(false));
-    assert!(!cb.pointer_release(true));
-    assert!(cb.pointer_press(true));
-    cb.pointer_leave();
-    assert!(cb.pointer_release(false));
-    assert!(!cb.is_checked());
-    assert!(!cb.key_press(true, false));
-    assert!(!cb.key_release(true));
-    assert!(!cb.key_press(false, true));
-    assert!(cb.key_press(true, true));
-    assert!(!cb.key_release(false));
-    assert!(cb.is_pressed());
-    cb.set_enabled(false);
-    assert!(!cb.key_release(true));
-    assert!(!cb.pointer_press(true));
-    assert!(!cb.key_press(true, true));
-    assert!(!cb.is_checked());
-}
-#[test]
 fn radio_group_selection_order_and_quiet_programmatic_changes() {
     let group = ButtonGroup::new();
     let buttons = ["One", "Two", "Three"].map(RadioButton::new);
@@ -137,13 +114,11 @@ fn radio_group_selection_order_and_quiet_programmatic_changes() {
         move |i| out.borrow_mut().push(format!("group {i}"))
     });
     buttons[0].set_checked(true);
-    buttons[2].pointer_press(true);
-    buttons[2].pointer_release(true);
+    buttons[2].toggle();
     assert!(!buttons[0].is_checked());
     assert!(buttons[2].is_checked());
     assert_eq!(group.checked_index(), 2);
-    buttons[2].key_press(true, true);
-    buttons[2].key_release(true);
+    buttons[2].toggle();
     assert_eq!(&*events.borrow(), &["toggle 2 true", "group 2"]);
     buttons[1].set_checked(true);
     assert!(!buttons[2].is_checked());

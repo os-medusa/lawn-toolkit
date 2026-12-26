@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
 // SPDX-License-Identifier: BSD-3-Clause
-//! ProgressBar from Cutefish Toolkit's ui/progress_bar.{h,cpp}.
+//! Lawn paint and headless geometry for the Base Progress primitive.
 //! The native GPUI animation follows the app’s reduced-motion preference.
 //! BusyIndicator uses the bundled refresh glyph and GPUI’s SVG rotation.
 use super::{
@@ -9,18 +9,29 @@ use super::{
 };
 use std::time::Duration;
 
+#[cfg(feature = "gpui-fast")]
+pub use gpui_base::{Progress, ProgressIndicator, ProgressTrack};
+#[cfg(feature = "gpui-fast")]
+pub use native::progress;
+
+/// Headless Cutefish geometry. Values here are fractions; the Base element's
+/// public `Progress::value` follows its canonical 0..=100 percentage API.
 #[derive(Default)]
-pub struct ProgressBar {
+pub struct ProgressModel {
     value: f64,
     indeterminate: bool,
     preferred_width: Option<f64>,
 }
-impl ProgressBar {
+impl ProgressModel {
     pub fn new() -> Self {
         Self::default()
     }
     pub fn set_value(&mut self, value: f64) {
-        self.value = value.clamp(0., 1.);
+        self.value = if value.is_nan() {
+            0.
+        } else {
+            value.clamp(0., 1.)
+        };
     }
     pub fn value(&self) -> f64 {
         self.value
@@ -188,7 +199,7 @@ mod native {
                     };
                     let radius = px((sz.width.min(sz.height) / 2.) as f32);
                     window.paint_quad(fill(b, self.track).corner_radii(radius));
-                    if let Some(r) = ProgressBar::fill_rect_at(
+                    if let Some(r) = ProgressModel::fill_rect_at(
                         self.value,
                         self.indeterminate,
                         self.phase.into(),
@@ -215,46 +226,50 @@ mod native {
             1. - (-2. * t + 2.).powi(3) / 2.
         }
     }
-    impl Render for ProgressBar {
-        fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            let hint = self.size_hint();
-            let theme = Theme::current(cx);
-            let track = Track {
-                width: self.preferred_width.unwrap_or(hint.width),
-                height: hint.height,
-                value: self.value,
-                indeterminate: self.indeterminate,
-                phase: 0.,
-                track: theme.alternate_background.into(),
-                highlight: theme.highlight.into(),
-            };
-            let track = if self.indeterminate {
-                track
-                    .with_animation(
-                        "progress",
-                        Animation::new(Duration::from_secs(2))
-                            .repeat()
-                            .with_easing(bounce(in_out_cubic)),
-                        |mut track, phase| {
-                            track.phase = phase;
-                            track
-                        },
-                    )
-                    .into_any_element()
-            } else {
-                track.into_any_element()
-            };
-            // The Base control owns only passive accessibility semantics.
-            // Lawn retains the normalized f64 model, canvas and animation.
-            // Use the same constraints on the root as the original canvas;
-            // the child is still responsible for the existing paint.
-            gpui_base::Progress::new(("lawn-progress", cx.entity_id()))
-                .value((self.value * 100.) as f32)
-                .indeterminate(self.indeterminate)
-                .w(px(self.preferred_width.unwrap_or(hint.width) as f32))
-                .max_w_full()
-                .h(px(hint.height as f32))
-                .child(track)
+    /// Construct the styled Base element directly. The ID belongs to the caller.
+    pub fn progress(id: impl Into<gpui::ElementId>, model: &ProgressModel, cx: &App) -> Progress {
+        let hint = model.size_hint();
+        let theme = Theme::current(cx);
+        let track = Track {
+            width: model.preferred_width.unwrap_or(hint.width),
+            height: hint.height,
+            value: model.value,
+            indeterminate: model.indeterminate,
+            phase: 0.,
+            track: theme.alternate_background.into(),
+            highlight: theme.highlight.into(),
+        };
+        let track = if model.indeterminate {
+            track
+                .with_animation(
+                    "progress",
+                    Animation::new(Duration::from_secs(2))
+                        .repeat()
+                        .with_easing(bounce(in_out_cubic)),
+                    |mut track, phase| {
+                        track.phase = phase;
+                        track
+                    },
+                )
+                .into_any_element()
+        } else {
+            track.into_any_element()
+        };
+        // The Base control owns only passive accessibility semantics.
+        // Lawn retains the normalized f64 model, canvas and animation.
+        // Use the same constraints on the root as the original canvas;
+        // the child is still responsible for the existing paint.
+        Progress::new(id)
+            .value((model.value * 100.) as f32)
+            .indeterminate(model.indeterminate)
+            .w(px(model.preferred_width.unwrap_or(hint.width) as f32))
+            .max_w_full()
+            .h(px(hint.height as f32))
+            .child(track)
+    }
+    impl Render for ProgressModel {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            progress(("lawn-progress", cx.entity_id()), self, cx)
         }
     }
     impl Render for BusyIndicator {

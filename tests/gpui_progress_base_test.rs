@@ -7,7 +7,7 @@ use gpui::{
     Render, RenderOnce, Rgba, Styled, TestApp, Window, WindowBounds, WindowOptions, bounce, canvas,
     div, fill, point, px, size,
 };
-use lawn_toolkit::ui::{self, geometry::SizeF, progress_bar::ProgressBar, theme::Theme};
+use lawn_toolkit::ui::{self, geometry::SizeF, progress::ProgressModel, theme::Theme};
 use std::time::Duration;
 
 // Test-only renderer from the pre-migration Lawn canvas. No Base semantics.
@@ -26,7 +26,7 @@ impl RenderOnce for LegacyTrack {
         canvas(
             |_, _, _| (),
             move |b, (), win, _| {
-                let mut model = ProgressBar::new();
+                let mut model = ProgressModel::new();
                 model.set_value(self.value);
                 model.set_indeterminate(self.indeterminate);
                 let sz = SizeF {
@@ -119,8 +119,8 @@ fn frame() -> WindowOptions {
         ..Default::default()
     }
 }
-fn make_progress(value: f64, indeterminate: bool, width: f64) -> ProgressBar {
-    let mut progress = ProgressBar::new();
+fn make_progress(value: f64, indeterminate: bool, width: f64) -> ProgressModel {
+    let mut progress = ProgressModel::new();
     progress.set_value(value);
     progress.set_indeterminate(indeterminate);
     progress.set_preferred_width(Some(width));
@@ -352,5 +352,5 @@ fn progress_real_offscreen_pixels_match_original() {
         }
     }
     assert_eq!(comparisons, 54);
-    println!("ProgressBar native offscreen: {comparisons} pixel-identical comparisons");
+    println!("ProgressModel native offscreen: {comparisons} pixel-identical comparisons");
 }

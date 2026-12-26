@@ -7,7 +7,7 @@ use gpui::{
 };
 use lawn_toolkit::ui::{
     self,
-    navigation_stack::{NavigationChanged, NavigationStack},
+    nav_stack::{FocusNavHost, NavStackEvent},
     text_field::TextField,
     text_field_view::TextFieldView,
 };
@@ -49,7 +49,7 @@ impl Render for Page {
     }
 }
 struct Host {
-    nav: Entity<NavigationStack>,
+    nav: Entity<FocusNavHost>,
     a: Entity<Page>,
     b: Entity<Page>,
     c: Entity<Page>,
@@ -60,7 +60,7 @@ impl Host {
         let a = cx.new(|cx| Page::new("Page A", w, cx));
         let b = cx.new(|cx| Page::new("Page B", w, cx));
         let c = cx.new(|cx| Page::new("Page C", w, cx));
-        let nav = cx.new(NavigationStack::new);
+        let nav = cx.new(FocusNavHost::new);
         let target = a.read(cx).focus(cx);
         nav.update(cx, |n, cx| n.push(a.clone(), Some(&target), w, cx));
         Self {
@@ -115,8 +115,10 @@ fn navigation_retains_forward_entity_and_draft_and_never_routes_to_unmounted_pag
     let events = Rc::new(RefCell::new(vec![]));
     let observed = events.clone();
     let _sub = app.update(|cx| {
-        cx.subscribe(&nav, move |_, e: &NavigationChanged, _| {
-            observed.borrow_mut().push(*e)
+        nav.update(cx, |host, cx| {
+            host.on_navigate(cx, move |e: &NavStackEvent, _| {
+                observed.borrow_mut().push(*e)
+            })
         })
     });
     w.update(|h, w, cx| h.a.read(cx).focus(cx).focus(w, cx));
@@ -177,11 +179,11 @@ fn navigation_retains_forward_entity_and_draft_and_never_routes_to_unmounted_pag
     assert_eq!(
         e,
         [
-            NavigationChanged::Pushed,
-            NavigationChanged::Popped,
-            NavigationChanged::Forwarded,
-            NavigationChanged::Popped,
-            NavigationChanged::Pushed
+            NavStackEvent::Pushed,
+            NavStackEvent::Popped,
+            NavStackEvent::Forwarded,
+            NavStackEvent::Popped,
+            NavStackEvent::Pushed
         ]
     );
     assert!(w.update(|h, w, cx| h.nav.update(cx, |n, cx| n.forward(w, cx)).is_none()));
@@ -302,7 +304,7 @@ fn navigation_immediate_swap_has_no_outgoing_pixels_and_forward_reuses_original(
         }
     }
     struct PaintHost {
-        nav: Entity<NavigationStack>,
+        nav: Entity<FocusNavHost>,
         next: Entity<PaintPage>,
     }
     impl Render for PaintHost {
@@ -323,7 +325,7 @@ fn navigation_immediate_swap_has_no_outgoing_pixels_and_forward_reuses_original(
                 cx.new(|cx| {
                     let first = cx.new(|_| PaintPage(gpui::rgb(0xe03030)));
                     let next = cx.new(|_| PaintPage(gpui::rgb(0x3060e0)));
-                    let nav = cx.new(NavigationStack::new);
+                    let nav = cx.new(FocusNavHost::new);
                     nav.update(cx, |n, cx| n.push(first, None, w, cx));
                     PaintHost { nav, next }
                 })
@@ -363,7 +365,5 @@ fn navigation_immediate_swap_has_no_outgoing_pixels_and_forward_reuses_original(
         captures += 4;
     }
     assert_eq!(captures, 12);
-    println!(
-        "NavigationStack: {captures} native offscreen captures; Back/Forward exact pixel match"
-    );
+    println!("FocusNavHost: {captures} native offscreen captures; Back/Forward exact pixel match");
 }

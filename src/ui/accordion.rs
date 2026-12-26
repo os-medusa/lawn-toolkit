@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! A compact expandable settings section using gpui-base Accordion.
-//! Lawn owns the controlled state, focus restoration and appearance. Base
+//! Use the public Base parts directly, or the single-section focus-restoring recipe.
+//! The recipe owns the controlled state, focus restoration and appearance. Base
 //! owns the trigger's actual activation and mounting of the content.
 use super::{
     color_id::ColorId,
@@ -13,16 +14,16 @@ use gpui::{
     ParentElement, Render, Rgba, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
     svg,
 };
-use gpui_base::{Accordion, AccordionHeader, AccordionItem, AccordionPanel, AccordionTrigger};
+pub use gpui_base::{Accordion, AccordionHeader, AccordionItem, AccordionPanel, AccordionTrigger};
 
 /// Emitted only for a user's activation of the disclosure trigger.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct DisclosureChanged(pub bool);
+pub struct SectionToggled(pub bool);
 
 /// A single expandable section with retained application-owned content.
 /// The view is unmounted while collapsed but its entity is retained.
 /// No extra global key bindings, animation timer, or popup is installed.
-pub struct DisclosureSection {
+pub struct AccordionSection {
     title: SharedString,
     content: AnyView,
     open: bool,
@@ -31,7 +32,7 @@ pub struct DisclosureSection {
     trigger_focus: FocusHandle,
     panel_focus: FocusHandle,
 }
-impl DisclosureSection {
+impl AccordionSection {
     pub fn new(title: impl Into<SharedString>, content: impl Into<AnyView>, cx: &App) -> Self {
         Self {
             title: title.into(),
@@ -91,9 +92,9 @@ impl DisclosureSection {
         cx.notify();
     }
 }
-impl EventEmitter<DisclosureChanged> for DisclosureSection {}
+impl EventEmitter<SectionToggled> for AccordionSection {}
 
-impl Render for DisclosureSection {
+impl Render for AccordionSection {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let provider = ColorProvider::current(cx);
         let theme = provider.theme();
@@ -149,7 +150,7 @@ impl Render for DisclosureSection {
                 let _ = entity.update(cx, |s, cx| {
                     if s.enabled && s.open != open {
                         s.set_open(open, w, cx);
-                        cx.emit(DisclosureChanged(open));
+                        cx.emit(SectionToggled(open));
                     }
                 });
             });

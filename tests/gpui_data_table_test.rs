@@ -3,7 +3,7 @@
 use gpui::{Context, IntoElement, ParentElement, Render, Styled, Window, div, px};
 use lawn_toolkit::ui::{
     self,
-    data_table::{DataColumn, DataRow, DataTable, DataTableError},
+    table::{DataColumn, DataRow, DataTableError, TableData, table},
     theme::Theme,
 };
 use serde_json::Value;
@@ -36,29 +36,17 @@ fn rows() -> Vec<DataRow> {
 #[test]
 fn data_table_rejects_malformed_rows_and_weights() {
     assert_eq!(
-        DataTable::new("table", "Example", vec![], vec![]).err(),
+        TableData::new(&[], &[]).err(),
         Some(DataTableError::EmptyColumns)
     );
     for weight in [0., -1., f32::NAN, f32::INFINITY] {
         assert_eq!(
-            DataTable::new(
-                "table",
-                "Example",
-                vec![DataColumn::new("A").weight(weight)],
-                vec![]
-            )
-            .err(),
+            TableData::new(&[DataColumn::new("A").weight(weight)], &[]).err(),
             Some(DataTableError::InvalidColumnWeight(0))
         );
     }
     assert_eq!(
-        DataTable::new(
-            "table",
-            "Example",
-            columns(),
-            vec![DataRow::new("x", ["only one"])]
-        )
-        .err(),
+        TableData::new(&columns(), &[DataRow::new("x", ["only one"])]).err(),
         Some(DataTableError::InvalidRowWidth {
             row: 0,
             expected: 3,
@@ -66,11 +54,9 @@ fn data_table_rejects_malformed_rows_and_weights() {
         })
     );
     assert_eq!(
-        DataTable::new(
-            "table",
-            "Example",
-            columns(),
-            vec![
+        TableData::new(
+            &columns(),
+            &[
                 DataRow::new("x", ["a", "b", "c"]),
                 DataRow::new("x", ["d", "e", "f"])
             ]
@@ -78,7 +64,7 @@ fn data_table_rejects_malformed_rows_and_weights() {
         .err(),
         Some(DataTableError::DuplicateRowKey(1))
     );
-    assert!(DataTable::new("table", "Example", columns(), vec![]).is_ok());
+    assert!(TableData::new(&columns(), &[]).is_ok());
 }
 
 struct Host {
@@ -86,18 +72,17 @@ struct Host {
     width: f32,
 }
 impl Render for Host {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div().size_full().p(px(12.)).child(
-            div().w(px(self.width)).child(
-                DataTable::new(
-                    "display-table",
-                    "Connected displays",
-                    columns(),
-                    self.rows.clone(),
-                )
-                .unwrap(),
-            ),
-        )
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .p(px(12.))
+            .child(div().w(px(self.width)).child(table(
+                "display-table",
+                "Connected displays",
+                TableData::new(&columns(), &self.rows).unwrap(),
+                w,
+                cx,
+            )))
     }
 }
 fn nodes_by_role<'a>(tree: &'a Value, role: &str) -> Vec<&'a Value> {

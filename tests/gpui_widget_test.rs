@@ -162,7 +162,7 @@ fn text_field_focus_and_input_use_gpui() {
 
 #[test]
 fn busy_indicator_renders_refresh_glyph_and_tracks_native_frame_clock() {
-    use lawn_toolkit::ui::progress_bar::BusyIndicator;
+    use lawn_toolkit::ui::progress::BusyIndicator;
     use std::time::Duration;
     let mut app = TestApp::new();
     app.update(ui::init);

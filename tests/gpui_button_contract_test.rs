@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! Native interaction contract for the existing Lawn push button. Keep this
-//! as the independent acceptance gate for any future Base migration.
+//! Base-owned input contract with the Cutefish button skin.
 #![cfg(feature = "gpui-test-support")]
 use gpui::{
     AppContext, Context, Entity, InteractiveElement, IntoElement, KeyDownEvent, KeyUpEvent,
@@ -51,7 +50,7 @@ fn up(k: &'static str) -> KeyUpEvent {
     }
 }
 #[test]
-fn lawn_button_native_key_phases_pointer_pairing_and_disabled_passthrough() {
+fn button_uses_base_key_phases_pointer_pairing_and_disabled_consumption() {
     use MouseButton::*;
     let mut app = TestApp::new();
     app.update(ui::init);
@@ -99,20 +98,21 @@ fn lawn_button_native_key_phases_pointer_pairing_and_disabled_passthrough() {
         assert!(w.focused(cx).is_some());
     });
     win.draw();
-    for (i, k) in ["enter", "return", "kp_enter"].into_iter().enumerate() {
-        win.simulate_event(down(k));
-        assert_eq!(clicks.get(), i + 2);
-        win.simulate_event(up(k));
-        assert_eq!(clicks.get(), i + 2);
+    win.simulate_event(down("enter"));
+    assert_eq!(clicks.get(), 1);
+    win.simulate_event(up("enter"));
+    assert_eq!(clicks.get(), 2);
+    for key in ["return", "kp_enter", "ctrl-enter"] {
+        win.simulate_event(down(key));
+        win.simulate_event(up(key));
     }
-    assert_eq!(enters.get(), 0);
-    win.simulate_event(down("ctrl-enter"));
-    win.simulate_event(up("ctrl-enter"));
-    assert_eq!(clicks.get(), 4);
+    assert_eq!(clicks.get(), 2);
+    // Base leaves keydown observable; only plain Enter claims default.
+    assert_eq!(enters.get(), 3);
     win.simulate_event(down("space"));
-    assert_eq!(clicks.get(), 4);
+    assert_eq!(clicks.get(), 2);
     win.simulate_event(up("space"));
-    assert_eq!(clicks.get(), 5);
+    assert_eq!(clicks.get(), 3);
     win.simulate_event(down("space"));
     win.update(|h, _, cx| {
         h.button.update(cx, |b, cx| {
@@ -122,12 +122,12 @@ fn lawn_button_native_key_phases_pointer_pairing_and_disabled_passthrough() {
     });
     win.draw();
     win.simulate_event(up("space"));
-    assert_eq!(clicks.get(), 5);
+    assert_eq!(clicks.get(), 3);
     win.simulate_mouse_move(inside);
     let parent_before = presses.get();
     win.simulate_click(inside, Left);
-    assert_eq!(presses.get(), parent_before + 1);
-    assert_eq!(clicks.get(), 5);
+    assert_eq!(presses.get(), parent_before);
+    assert_eq!(clicks.get(), 3);
     win.update(|h, _, cx| {
         h.button.update(cx, |b, cx| {
             b.set_enabled(true);
@@ -136,6 +136,6 @@ fn lawn_button_native_key_phases_pointer_pairing_and_disabled_passthrough() {
     });
     win.draw();
     win.simulate_click(inside, Left);
-    assert_eq!(clicks.get(), 6);
-    assert_eq!(win.read(|h, _| h.clicks.get()), 6);
+    assert_eq!(clicks.get(), 4);
+    assert_eq!(win.read(|h, _| h.clicks.get()), 4);
 }

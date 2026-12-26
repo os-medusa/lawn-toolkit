@@ -10,7 +10,8 @@ use gpui::{
     KeyDownEvent, ParentElement, Render, Rgba, StatefulInteractiveElement, Styled, Window, canvas,
     div, fill, point, px, size, svg,
 };
-use gpui_base::{ColorSwatch, LayoutDirection};
+use gpui_base::LayoutDirection;
+pub use gpui_base::{ColorPicker, ColorPickerEvent, ColorPickerState, ColorSwatch, HslaSliders};
 
 #[derive(Clone, Debug)]
 pub struct PaletteColor {

@@ -1,6 +1,6 @@
 # Expandable settings sections
 
-`ui::disclosure_section::DisclosureSection` is a native Lawn view for
+`ui::accordion::AccordionSection` is a native Lawn view for
 advanced settings or other optional content. It uses gpui-base Accordion
 for the semantic trigger and conditional mounting, with Lawn theme,
 bundled chevrons and explicit focus restoration. It does not introduce
@@ -10,15 +10,15 @@ Create the content entity and the section entity in the owning GPUI view:
 
 ```rust
 use lawn_toolkit::ui::{
-    disclosure_section::DisclosureSection,
+    accordion::AccordionSection,
     label::Label,
 };
 let content = cx.new(|_| Label::new("Advanced option"));
-let section = cx.new(|cx| DisclosureSection::new("Advanced settings", content, cx));
+let section = cx.new(|cx| AccordionSection::new("Advanced settings", content, cx));
 ```
 
 The section owns its open/closed state. Render its entity as a child.
-Subscribe to `DisclosureChanged(bool)` for user actions; programmatic
+Subscribe to `SectionToggled(bool)` for user actions; programmatic
 `set_open(open, window, cx)` and `set_enabled(enabled, window, cx)` are
 silent. Pointer, Enter and Space release activate the new section through
 the single Base trigger. Closing from a focused descendant transfers

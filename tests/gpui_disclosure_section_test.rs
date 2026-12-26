@@ -8,7 +8,7 @@ use gpui::{
 };
 use lawn_toolkit::ui::{
     self,
-    disclosure_section::{DisclosureChanged, DisclosureSection},
+    accordion::{SectionToggled, AccordionSection},
 };
 use std::{
     cell::{Cell, RefCell},
@@ -37,7 +37,7 @@ impl Render for PanelContent {
     }
 }
 struct Host {
-    section: Entity<DisclosureSection>,
+    section: Entity<AccordionSection>,
     panel: Entity<PanelContent>,
 }
 impl Host {
@@ -46,7 +46,7 @@ impl Host {
             focus: cx.focus_handle().tab_stop(true),
             draws,
         });
-        let section = cx.new(|cx| DisclosureSection::new("Advanced settings", panel.clone(), cx));
+        let section = cx.new(|cx| AccordionSection::new("Advanced settings", panel.clone(), cx));
         Self { section, panel }
     }
 }
@@ -87,7 +87,7 @@ fn disclosure_pointer_and_keyboard_emit_once_and_programmatic_updates_are_silent
     let events = Rc::new(RefCell::new(vec![]));
     let observed = events.clone();
     let _sub = app.update(|cx| {
-        cx.subscribe(&section, move |_, e: &DisclosureChanged, _| {
+        cx.subscribe(&section, move |_, e: &SectionToggled, _| {
             observed.borrow_mut().push(e.0)
         })
     });
@@ -240,5 +240,5 @@ fn disclosure_actual_offscreen_appearance_at_fractional_scales() {
         }
     }
     assert_eq!(shots, 12);
-    println!("DisclosureSection: {shots} native offscreen renders, visible content verified");
+    println!("AccordionSection: {shots} native offscreen renders, visible content verified");
 }

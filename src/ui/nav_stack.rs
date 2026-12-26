@@ -3,11 +3,10 @@
 //! Base owns the actual history and the mounted page; the adapter owns only
 //! focus handoff, guarded at the current rendered page boundary.
 use gpui::{
-    AnyView, AppContext, Context, Entity, EntityId, EventEmitter, FocusHandle, InteractiveElement,
-    IntoElement, ParentElement, Render, Styled, Subscription, WeakFocusHandle, Window, div,
+    AnyView, AppContext, Context, Entity, EntityId, FocusHandle, InteractiveElement, IntoElement,
+    ParentElement, Render, Styled, Subscription, WeakFocusHandle, Window, div,
 };
-pub use gpui_base::NavStackEvent as NavigationChanged;
-use gpui_base::{NavMotion, NavStack, NavStackState};
+pub use gpui_base::{NavMotion, NavOperation, NavPage, NavStack, NavStackEvent, NavStackState};
 use std::collections::{HashMap, HashSet};
 
 /// Retained navigation history. Back unmounts a page but retains its live
@@ -17,7 +16,7 @@ use std::collections::{HashMap, HashSet};
 /// Changes are immediate. Base 1.1.0's animated stack blocks pointer input
 /// only, so it is not safe to silently enable its two-mounted-page animation
 /// while the outgoing page owns keyboard focus.
-pub struct NavigationStack {
+pub struct FocusNavHost {
     state: Entity<NavStackState>,
     _subscription: Subscription,
     anchor: FocusHandle,
@@ -25,13 +24,10 @@ pub struct NavigationStack {
     generation: u64,
     pending: Option<(u64, EntityId)>,
 }
-impl NavigationStack {
+impl FocusNavHost {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let state = cx.new(|_| NavStackState::new());
-        let subscription = cx.subscribe(&state, |_, _, event: &NavigationChanged, cx| {
-            cx.emit(*event);
-            cx.notify();
-        });
+        let subscription = cx.observe(&state, |_, _, cx| cx.notify());
         Self {
             state,
             _subscription: subscription,
@@ -40,6 +36,16 @@ impl NavigationStack {
             generation: 0,
             pending: None,
         }
+    }
+    /// Listen to the Base state directly, without a second event emitter or writable handle.
+    pub fn on_navigate(
+        &self,
+        cx: &mut gpui::App,
+        mut handler: impl FnMut(&NavStackEvent, &mut gpui::App) + 'static,
+    ) -> Subscription {
+        cx.subscribe(&self.state, move |_, event: &NavStackEvent, cx| {
+            handler(event, cx)
+        })
     }
     pub fn depth(&self, cx: &gpui::App) -> usize {
         self.state.read(cx).depth()
@@ -81,7 +87,7 @@ impl NavigationStack {
                 w.blur(cx);
             }
         }
-        // Base's event subscription invalidates this view once.
+        // Observing the Base state invalidates this view once.
     }
     fn store_target(&mut self, view: &AnyView, target: Option<&FocusHandle>) {
         if let Some(target) = target {
@@ -165,8 +171,7 @@ impl NavigationStack {
         self.finish(restore, w, cx);
     }
 }
-impl EventEmitter<NavigationChanged> for NavigationStack {}
-impl Render for NavigationStack {
+impl Render for FocusNavHost {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if let Some((generation, page)) = self.pending.take() {
             let weak = cx.weak_entity();

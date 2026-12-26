@@ -7,7 +7,7 @@ use gpui::{
 };
 use lawn_toolkit::ui::{
     self,
-    pagination_bar::{PaginationBar, PaginationLabels, PaginationState},
+    pagination::{PaginationLabels, PaginationState, pagination},
 };
 use std::{cell::RefCell, rc::Rc, time::Duration};
 
@@ -30,7 +30,7 @@ impl Host {
     }
 }
 impl Render for Host {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let weak = cx.weak_entity();
         let model = PaginationState::new(self.page, self.total)
             .disabled(self.disabled)
@@ -75,7 +75,7 @@ impl Render for Host {
             })
             .size_full()
             .p(px(10.))
-            .child(PaginationBar::new("pager", model, labels))
+            .child(pagination("pager", &model, labels, w, cx))
     }
 }
 fn frame() -> WindowOptions {

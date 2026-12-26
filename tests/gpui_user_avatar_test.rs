@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 #![cfg(feature = "gpui-test-support")]
 use gpui::{Context, IntoElement, ParentElement, Render, Styled, TestApp, Window, div, px};
-use lawn_toolkit::ui::{self, raster_image::RasterImage, user_avatar::UserAvatar};
+use lawn_toolkit::ui::{self, avatar::avatar, raster_image::RasterImage};
 use std::time::Duration;
 
 #[derive(Clone, Copy)]
@@ -32,14 +32,22 @@ impl Host {
     }
 }
 impl Render for Host {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let mut avatar = UserAvatar::new("account-avatar", "Demo user", "DU").diameter(40.);
-        avatar = match self.mode {
-            Mode::Fallback => avatar,
-            Mode::Invalid => avatar.image(RasterImage::default()),
-            Mode::Ready => avatar.image(self.image.clone()),
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let invalid = RasterImage::default();
+        let picture = match self.mode {
+            Mode::Fallback => None,
+            Mode::Invalid => Some(&invalid),
+            Mode::Ready => Some(&self.image),
         };
-        div().size_full().p(px(10.)).child(avatar)
+        div().size_full().p(px(10.)).child(avatar(
+            "account-avatar",
+            "Demo user",
+            "DU",
+            40.,
+            picture,
+            w,
+            cx,
+        ))
     }
 }
 #[gpui::test]

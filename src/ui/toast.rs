@@ -8,27 +8,27 @@ pub const SHORT: Duration = Duration::from_millis(4000);
 pub const NORMAL: Duration = Duration::from_millis(7000);
 pub const LONG: Duration = Duration::from_millis(12000);
 pub const ANIMATION: Duration = Duration::from_millis(400);
+/// Visual interpolation and the Cutefish per-bubble hover deadline.
+/// Mounting, transitions and removal belong to Base's ToastManager.
 #[derive(Clone, Debug)]
-pub struct BubbleLife {
+pub struct BubbleTiming {
     start: Instant,
     from: f64,
-    closing: bool,
     deadline: Option<Instant>,
     timeout: Duration,
     hovered: bool,
 }
-impl BubbleLife {
+impl BubbleTiming {
     pub fn new(now: Instant, timeout: Duration) -> Self {
         Self {
             start: now,
             from: 0.,
-            closing: false,
             timeout,
             deadline: Some(now + timeout),
             hovered: false,
         }
     }
-    pub fn progress(&self, now: Instant) -> f64 {
+    pub fn progress(&self, now: Instant, exiting: bool) -> f64 {
         let t = (now.saturating_duration_since(self.start).as_secs_f64() / ANIMATION.as_secs_f64())
             .min(1.);
         let e = if t < 0.5 {
@@ -36,33 +36,22 @@ impl BubbleLife {
         } else {
             1. - (-2. * t + 2.).powi(2) / 2.
         };
-        self.from + (if self.closing { 0. } else { 1. } - self.from) * e
+        self.from + (if exiting { 0. } else { 1. } - self.from) * e
     }
     pub fn hovered(&mut self, value: bool, now: Instant) {
-        if !self.closing && self.hovered != value {
+        if self.hovered != value {
             self.hovered = value;
             self.deadline = (!value).then(|| now + self.timeout);
         }
     }
-    pub fn close(&mut self, now: Instant) {
-        if !self.closing {
-            self.from = self.progress(now);
-            self.closing = true;
-            self.start = now;
-            self.deadline = None;
-        }
+    /// Called exactly once when the manager accepts dismissal.
+    pub fn begin_exit(&mut self, now: Instant) {
+        self.from = self.progress(now, false);
+        self.start = now;
+        self.deadline = None;
     }
     pub fn expired(&self, now: Instant) -> bool {
         self.deadline.is_some_and(|at| now >= at)
-    }
-    pub fn finished(&self, now: Instant) -> bool {
-        self.closing && now.saturating_duration_since(self.start) >= ANIMATION
-    }
-    pub fn animating(&self, now: Instant) -> bool {
-        now.saturating_duration_since(self.start) < ANIMATION
-    }
-    pub fn is_closing(&self) -> bool {
-        self.closing
     }
 }
 /// Input and output are newest first, as in the source Stack layout.
@@ -96,7 +85,6 @@ mod native {
         button::{Button, ButtonClicked},
         color_id::ColorId,
         color_provider::ColorProvider,
-        dialog_window::at,
         label::{Elide, Label},
         theme::Theme,
     };
@@ -104,19 +92,33 @@ mod native {
         App, BoxShadow, Context, Entity, MouseButton, Render, Rgba, Subscription, Task, Window,
         div, prelude::*, px,
     };
+    use gpui_base::{ToastManager, ToastMotion, ToastOptions, ToastTransitionStatus as Phase};
+    use std::cell::{Cell, RefCell};
+
     struct Bubble {
-        id: u64,
         label: Label,
         action: Option<Entity<Button>>,
         _sub: Option<Subscription>,
-        life: BubbleLife,
-        pressed: bool,
+        timing: RefCell<BubbleTiming>,
+        pressed: Cell<bool>,
     }
-    #[derive(Default)]
     pub struct Toast {
-        bubbles: Vec<Bubble>,
+        bubbles: ToastManager<u64, Bubble>,
         next: u64,
         timer: Option<(Instant, Task<()>)>,
+    }
+    impl Default for Toast {
+        fn default() -> Self {
+            Self {
+                bubbles: ToastManager::new(ToastMotion {
+                    duration: ANIMATION,
+                    exit_duration: ANIMATION,
+                    ..Default::default()
+                }),
+                next: 0,
+                timer: None,
+            }
+        }
     }
     impl Toast {
         pub fn new() -> Self {
@@ -124,6 +126,15 @@ mod native {
         }
         pub fn count(&self) -> usize {
             self.bubbles.len()
+        }
+        fn dismiss(&mut self, id: u64, now: Instant) -> bool {
+            if !self.bubbles.dismiss(&id, now) {
+                return false;
+            }
+            if let Some(b) = self.bubbles.get(&id) {
+                b.timing.borrow_mut().begin_exit(now);
+            }
+            true
         }
         pub fn show(
             &mut self,
@@ -140,8 +151,14 @@ mod native {
             }
             let now = cx.background_executor().now();
             let old = self.bubbles.len().saturating_sub(3);
-            for b in self.bubbles.iter_mut().take(old) {
-                b.life.close(now);
+            let excess: Vec<_> = self
+                .bubbles
+                .iter()
+                .take(old)
+                .map(|(id, _, _)| *id)
+                .collect();
+            for id in excess {
+                self.dismiss(id, now);
             }
             self.next += 1;
             let id = self.next;
@@ -155,8 +172,8 @@ mod native {
             let mut action = action;
             let sub = button.as_ref().map(|button| {
                 cx.subscribe_in(button, w, move |s, _, _: &ButtonClicked, w, cx| {
-                    if let Some(b) = s.bubbles.iter_mut().find(|b| b.id == id) {
-                        b.life.close(cx.background_executor().now());
+                    if s.bubbles.get(&id).is_some() {
+                        s.dismiss(id, cx.background_executor().now());
                         if let Some(f) = action.take() {
                             f(w, cx);
                         }
@@ -164,30 +181,47 @@ mod native {
                     }
                 })
             });
-            self.bubbles.push(Bubble {
+            // Base pauses/resumes the entire stack; Lawn restarts the hovered
+            // bubble's timeout on leave, without delaying its neighbors.
+            self.bubbles.push(
                 id,
-                label,
-                action: button,
-                _sub: sub,
-                life: BubbleLife::new(now, timeout),
-                pressed: false,
-            });
+                Bubble {
+                    label,
+                    action: button,
+                    _sub: sub,
+                    timing: RefCell::new(BubbleTiming::new(now, timeout)),
+                    pressed: Cell::new(false),
+                },
+                ToastOptions { timeout: None },
+                now,
+            );
             cx.notify();
         }
     }
     impl Render for Toast {
         fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let now = cx.background_executor().now();
-            for b in &mut self.bubbles {
-                if b.life.expired(now) {
-                    b.life.close(now);
-                }
+            self.bubbles.advance(now, false);
+            let expired: Vec<_> = self
+                .bubbles
+                .iter()
+                .filter_map(|(id, b, _)| b.timing.borrow().expired(now).then_some(*id))
+                .collect();
+            for id in expired {
+                self.dismiss(id, now);
             }
-            self.bubbles.retain(|b| !b.life.finished(now));
-            if self.bubbles.iter().any(|b| b.life.animating(now)) {
+            if self
+                .bubbles
+                .iter()
+                .any(|(_, _, phase)| phase != Phase::Present)
+            {
                 w.request_animation_frame();
             }
-            let deadline = self.bubbles.iter().filter_map(|b| b.life.deadline).min();
+            let deadline = self
+                .bubbles
+                .iter()
+                .filter_map(|(_, b, _)| b.timing.borrow().deadline)
+                .min();
             if self.timer.as_ref().map(|(at, _)| *at) != deadline {
                 self.timer = deadline.map(|at| {
                     let wait = cx
@@ -217,7 +251,7 @@ mod native {
                 .bubbles
                 .iter()
                 .rev()
-                .map(|b| {
+                .map(|(_, b, phase)| {
                     let width = b
                         .label
                         .size_hint(w, cx)
@@ -231,14 +265,15 @@ mod native {
                             width: width + 2. * large + button.map_or(0., |b| 5. + b.width),
                             height: h.max(button.map_or(0., |b| b.height)) + 2. * large,
                         },
-                        b.life.progress(now),
+                        b.timing.borrow().progress(now, phase == Phase::Ending),
                     )
                 })
                 .collect();
             let rectangles = arrange(window, small, large, &sizes);
             let mut stack = div().absolute().inset_0();
-            for ((b, (sz, alpha)), r) in self.bubbles.iter().rev().zip(sizes).zip(rectangles) {
-                let id = b.id;
+            for (((&id, b, phase), (sz, alpha)), r) in
+                self.bubbles.iter().rev().zip(sizes).zip(rectangles)
+            {
                 let mut shadow = BoxShadow::new(
                     px(0.),
                     px(0.),
@@ -261,10 +296,9 @@ mod native {
                     .on_mouse_up(
                         MouseButton::Left,
                         cx.listener(move |s, _, _, cx| {
-                            if let Some(b) = s.bubbles.iter_mut().find(|b| b.id == id)
-                                && std::mem::take(&mut b.pressed)
+                            if s.bubbles.get(&id).is_some_and(|b| b.pressed.replace(false))
+                                && s.dismiss(id, cx.background_executor().now())
                             {
-                                b.life.close(cx.background_executor().now());
                                 cx.notify();
                             }
                         }),
@@ -283,38 +317,49 @@ mod native {
                     inner = inner.child(button.clone());
                 }
                 stack = stack.child(
-                    at(r)
-                        .id(("toast-bubble", id as usize))
+                    gpui_base::Toast::new(("toast-bubble", id as usize))
+                        .transition_status(phase)
+                        .absolute()
+                        .left(px(r.x as f32))
+                        .top(px(r.y as f32))
+                        .w(px(r.width as f32))
+                        .h(px(r.height as f32))
                         .opacity(alpha as f32)
                         .child(body)
                         .child(inner)
                         .on_hover(cx.listener(move |s, v, _, cx| {
-                            if let Some(b) = s.bubbles.iter_mut().find(|b| b.id == id) {
-                                b.life.hovered(*v, cx.background_executor().now());
+                            if let Some((_, b, _)) = s
+                                .bubbles
+                                .iter()
+                                .find(|(i, _, phase)| **i == id && *phase != Phase::Ending)
+                            {
+                                b.timing
+                                    .borrow_mut()
+                                    .hovered(*v, cx.background_executor().now());
                                 cx.notify();
                             }
                         }))
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |s, _, _, _| {
-                                if let Some(b) = s.bubbles.iter_mut().find(|b| b.id == id) {
-                                    b.pressed = true;
+                                if let Some(b) = s.bubbles.get(&id) {
+                                    b.pressed.set(true);
                                 }
                             }),
                         )
                         .on_mouse_up(
                             MouseButton::Left,
                             cx.listener(move |s, _, _, _| {
-                                if let Some(b) = s.bubbles.iter_mut().find(|b| b.id == id) {
-                                    b.pressed = false;
+                                if let Some(b) = s.bubbles.get(&id) {
+                                    b.pressed.set(false);
                                 }
                             }),
                         )
                         .on_mouse_up_out(
                             MouseButton::Left,
                             cx.listener(move |s, _, _, _| {
-                                if let Some(b) = s.bubbles.iter_mut().find(|b| b.id == id) {
-                                    b.pressed = false;
+                                if let Some(b) = s.bubbles.get(&id) {
+                                    b.pressed.set(false);
                                 }
                             }),
                         ),

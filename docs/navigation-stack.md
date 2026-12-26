@@ -1,14 +1,14 @@
 # Navigation stack
 
-`ui::navigation_stack::NavigationStack` is a new single-window navigation
+`ui::nav_stack::FocusNavHost` is a new single-window navigation
 host for reversible pages. gpui-base's NavStackState is the sole history
 and page-mounting owner. The Lawn adapter handles the keyboard focus
 handoff between pages. This does not replace the existing NavigationButtons
 or native DialogWindow. Compose it with a toolbar/back button if needed.
 
 ```rust
-use lawn_toolkit::ui::navigation_stack::NavigationStack;
-let navigation = cx.new(NavigationStack::new);
+use lawn_toolkit::ui::nav_stack::FocusNavHost;
+let navigation = cx.new(FocusNavHost::new);
 navigation.update(cx, |stack, cx| {
     // A page can supply a preferred, currently owned focus handle.
     stack.push(page, preferred_focus.as_ref(), window, cx);
@@ -18,8 +18,8 @@ navigation.update(cx, |stack, cx| {
 Render the navigation entity as a child of your application. Use
 `depth`, `current`, `can_back`, `can_forward` to drive UI and
 `push`, `pop`, `forward`, `replace`, `clear` for changes.
-The Base `NavigationChanged` event is forwarded once for an actual
-history operation. A no-op Back at root or an unavailable Forward
+Use `on_navigate` to subscribe directly to the underlying Base `NavStackEvent`.
+There is no second history-event publisher. A no-op Back at root or an unavailable Forward
 does not move focus or emit a new navigation event.
 
 ## Retained browser-style history

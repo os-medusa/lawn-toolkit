@@ -10,15 +10,16 @@ use lawn_toolkit::ui::{
     check_box::{ButtonGroup, CheckBox, RadioButton},
     color_id::ColorId,
     color_provider::ColorProvider,
+    input::{
+        FieldFrame, Input, InputEvent, InputMode, InputState, NumberInput, TextareaMode,
+        TextareaState, TimeField, TimeFieldState,
+    },
     label::Label,
-    progress_bar::ProgressBar,
+    progress::ProgressModel,
     scroll_view::ScrollView,
-    search_field::SearchField,
     segmented_control::{SegmentedControl, Style},
     slider::Slider,
     switch::Switch,
-    text_field::TextField,
-    text_field_view::TextFieldView,
     theme::Theme,
 };
 
@@ -31,11 +32,14 @@ struct Gallery {
     _radio_group: ButtonGroup,
     switch: Entity<Switch>,
     slider: Entity<Slider>,
-    progress: Entity<ProgressBar>,
+    progress: Entity<ProgressModel>,
     segments: Entity<SegmentedControl>,
     tabs: Entity<SegmentedControl>,
-    text: Entity<TextFieldView>,
-    search: Entity<TextFieldView>,
+    text: Entity<FieldFrame<InputMode>>,
+    search: Entity<FieldFrame<InputMode>>,
+    notes: Entity<FieldFrame<TextareaMode>>,
+    number: Entity<InputState>,
+    time: Entity<TimeFieldState>,
     scroll: ScrollView,
     blurred: bool,
 }
@@ -53,6 +57,22 @@ impl Gallery {
             cx.notify();
         })
         .detach();
+        let number = cx.new(|cx| {
+            InputState::new(window, cx)
+                .step(1.)
+                .min(0.)
+                .max(100.)
+                .default_value("50")
+        });
+        cx.subscribe(&number, |_, _, e: &InputEvent, cx| {
+            if matches!(e, InputEvent::Change) {
+                cx.notify();
+            }
+        })
+        .detach();
+        let time = cx.new(|cx| TimeFieldState::new(window, cx));
+        // The selected segment, not just a changed time, affects the presentation.
+        cx.observe(&time, |_, _, cx| cx.notify()).detach();
         let group = ButtonGroup::new();
         let radio_a = cx.new(|_| {
             let radio = RadioButton::new("First");
@@ -90,7 +110,7 @@ impl Gallery {
                 slider
             }),
             progress: cx.new(|_| {
-                let mut progress = ProgressBar::new();
+                let mut progress = ProgressModel::new();
                 progress.set_value(0.65);
                 progress
             }),
@@ -107,10 +127,22 @@ impl Gallery {
                     "Advanced".into(),
                 ])
             }),
-            text: cx.new(|cx| {
-                TextFieldView::new(TextField::new("Type or select this text"), window, cx)
-            }),
-            search: cx.new(|cx| SearchField::new("Search").into_view(window, cx)),
+            text: {
+                let state = cx.new(|cx| {
+                    InputState::new(window, cx).default_value("Type or select this text")
+                });
+                cx.new(|cx| FieldFrame::input(&state, "Text", cx))
+            },
+            search: {
+                let state = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
+                cx.new(|cx| FieldFrame::search(&state, "Search", cx))
+            },
+            notes: {
+                let state = cx.new(|cx| TextareaState::new(window, cx).placeholder("Write a note"));
+                cx.new(|cx| FieldFrame::textarea(&state, "Notes", cx).viewport_height(px(80.)))
+            },
+            number,
+            time,
             scroll: ScrollView::new(),
             blurred,
         }
@@ -129,6 +161,9 @@ impl Render for Gallery {
         let card = Rgba::from(theme.second_background);
         let radius = px(theme.big_radius as f32);
         let gap = px(theme.large_spacing as f32);
+        let field_fill = Rgba::from(theme.alternate_background);
+        let selected_bg = Rgba::from(theme.highlight);
+        let selected_fg = Rgba::from(theme.highlighted_text);
         let label = |name: &str| Label::new(name).element(window, cx);
         let content = div()
             .flex()
@@ -204,7 +239,45 @@ impl Render for Gallery {
                     .gap(gap)
                     .child(label("Text input"))
                     .child(self.text.clone())
-                    .child(self.search.clone()),
+                    .child(self.search.clone())
+                    .child(self.notes.clone())
+                    .child(label("Number and time"))
+                    .child(
+                        NumberInput::new(&self.number)
+                            .h(px(35.))
+                            .w(px(180.))
+                            .px(px(8.))
+                            .rounded(px(8.))
+                            .bg(field_fill)
+                            .accessibility_label("Value from 0 to 100")
+                            .input(Input::new(&self.number))
+                            .decrement_button(|b| {
+                                b.px(px(6.)).accessibility_label("Decrease").child("−")
+                            })
+                            .increment_button(|b| {
+                                b.px(px(6.)).accessibility_label("Increase").child("+")
+                            }),
+                    )
+                    .child(
+                        TimeField::new("gallery-time", &self.time)
+                            .flex()
+                            .items_center()
+                            .h(px(35.))
+                            .px(px(8.))
+                            .rounded(px(8.))
+                            .bg(field_fill)
+                            .render_segment(move |segment, state, _, _| {
+                                let segment = segment.px(px(3.)).rounded(px(4.));
+                                if state.is_selected() {
+                                    segment
+                                        .bg(selected_bg)
+                                        .text_color(selected_fg)
+                                        .into_any_element()
+                                } else {
+                                    segment.into_any_element()
+                                }
+                            }),
+                    ),
             );
         div()
             .size_full()

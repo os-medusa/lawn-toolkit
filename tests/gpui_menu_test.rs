@@ -105,7 +105,7 @@ fn combo_mouse_keyboard_selection_and_editable_acceptance() {
     });
     window.draw();
     window.simulate_mouse_down(p(24., 16.), MouseButton::Left);
-    assert!(window.read(|m, _| m.is_menu_open()));
+    assert!(window.read(|m, cx| m.is_menu_open(cx)));
     window.draw();
     window.simulate_mouse_up(p(24., 16.), MouseButton::Left);
     window.simulate_keystroke("down");
@@ -115,7 +115,7 @@ fn combo_mouse_keyboard_selection_and_editable_acceptance() {
     assert_eq!(*ns.borrow(), [1]);
     window.simulate_keystroke("f4");
     window.draw();
-    assert!(window.read(|m, _| m.is_menu_open()));
+    assert!(window.read(|m, cx| m.is_menu_open(cx)));
     window.simulate_keystroke("escape");
     window.draw();
     window.update(|v, w, cx| {

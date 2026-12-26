@@ -1,6 +1,6 @@
 # Page navigation
 
-`ui::pagination_bar` provides a controlled native page bar for paginated
+`ui::pagination` provides a controlled native page bar for paginated
 results. It reuses gpui-base's PaginationState, page/ellipsis calculation,
 boundary guards, navigation landmark and native button activation.
 It uses the Lawn palette, label renderer and chevron glyphs; no global
@@ -11,8 +11,8 @@ a callback for requested page changes. It owns the actual data and
 may accept or reject any request.
 
 ```rust
-use lawn_toolkit::ui::pagination_bar::{
-    PaginationBar, PaginationLabels, PaginationState,
+use lawn_toolkit::ui::pagination::{
+    pagination, PaginationLabels, PaginationState,
 };
 let state = PaginationState::new(current_page, total_pages)
     .on_change(move |page, window, app| {
@@ -30,7 +30,7 @@ let labels = PaginationLabels::new(
         }
     },
 );
-let pager = PaginationBar::new("search-pages", state, labels);
+let pager = pagination("search-pages", &state, labels, window, cx);
 ```
 
 Pass translated labels and optionally use `PaginationLabels::page_text`

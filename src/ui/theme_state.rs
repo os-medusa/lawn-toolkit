@@ -32,13 +32,18 @@ impl ThemeState {
     }
 }
 
-/// Initialize the toolkit's state before opening its windows.
+/// Initialize Lawn and its gpui-base infrastructure before opening windows.
+/// Call this entry point instead of separately calling `gpui_base::init`:
+/// Base installs key bindings and a focus-trap manager, not just a palette.
+/// Repeated toolkit initialization does not replace either one.
 pub fn init(cx: &mut App) {
     if !cx.has_global::<ThemeState>() {
         crate::base::i18n::bind_domain(super::translation::TRANSLATION_DOMAIN);
-    }
-    if !cx.has_global::<ThemeState>() {
+        // Guard the complete Base init, not only the theme global: repeated
+        // registration would replace the focus trap or duplicate key bindings.
+        gpui_base::init(cx);
         cx.set_global(ThemeState::default());
+        super::base_theme::sync(cx);
     }
     #[cfg(target_os = "linux")]
     if cx.graphical_environment().is_some() {
@@ -59,6 +64,7 @@ impl Theme {
         state.theme = theme;
         state.generation += 1;
         state.invalidate_providers();
+        super::base_theme::sync(cx);
         cx.refresh_windows();
     }
     pub fn changed(cx: &mut App, mut listener: impl FnMut(&mut App) + 'static) -> Subscription {
@@ -91,6 +97,9 @@ impl ColorProvider {
     pub fn add_mixer(mixer: ColorMixerFunction, cx: &mut App) {
         let state = cx.global_mut::<ThemeState>();
         state.mixers.push(mixer);
+        state.generation += 1;
         state.invalidate_providers();
+        super::base_theme::sync(cx);
+        cx.refresh_windows();
     }
 }

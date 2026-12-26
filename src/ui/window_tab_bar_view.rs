@@ -6,9 +6,8 @@ use crate::ui::{
     color_id::ColorId as Id,
     color_provider::ColorProvider,
     geometry::Color,
+    input::{FieldFrame, InputEvent, InputMode, InputState},
     label::{Elide, Label, TextAlignment},
-    text_field::TextField,
-    text_field_view::{TextFieldEvent, TextFieldView},
 };
 use gpui::{prelude::*, *};
 use std::time::Instant;
@@ -16,7 +15,7 @@ use std::time::Instant;
 #[derive(Default)]
 pub(super) struct State {
     start: Option<Instant>,
-    pub(super) editor: Option<(u64, Entity<TextFieldView>, Subscription)>,
+    pub(super) editor: Option<(u64, Entity<FieldFrame<InputMode>>, Subscription)>,
 }
 impl EventEmitter<WindowTabEvent> for WindowTabBar {}
 fn p(x: f64) -> Pixels {
@@ -71,33 +70,41 @@ impl WindowTabBar {
         let Some(index) = self.index(id) else {
             return;
         };
-        let mut field = TextField::new(self.tab_title(index));
-        field.frame_visible = false;
-        field.fades_when_disabled = false;
-        field.font_size = 12.;
-        field.text_margins = Some((0., 0.));
-        let text = self.text_color.clone().unwrap_or_else(|| Id::Text.into());
-        field.text_color = Some(text.clone());
-        field.selection_color = Some(crate::ui::color_mixer::with_alpha(text.clone(), 0.25));
-        field.selected_text_color = Some(text);
-        field.select_all();
-        let editor = cx.new(|cx| TextFieldView::new(field, w, cx));
-        let sub = cx.subscribe(&editor, move |this, field, e: &TextFieldEvent, cx| {
+        let value = self.tab_title(index).to_owned();
+        let editor = cx.new(|cx| {
+            let mut editor = InputState::new(w, cx).default_value(value);
+            editor.select_all(w, cx);
+            editor
+        });
+        let color = self.text_color.clone();
+        let frame = cx.new(|cx| {
+            FieldFrame::inline(&editor, crate::ui::translation::tr("Rename Tab"), color, cx)
+        });
+        let menu_owner = frame.downgrade();
+        let sub = cx.subscribe_in(&editor, w, move |this, field, e: &InputEvent, w, cx| {
             if this.editing != Some(id) {
                 return;
             }
             match e {
-                TextFieldEvent::Accepted => {
+                InputEvent::PressEnter { .. } => {
                     this.editing = None;
                     if let Some(index) = this.index(id) {
                         cx.emit(WindowTabEvent::RenameRequested(
                             index,
-                            field.read(cx).field.text().to_owned(),
+                            field.read(cx).value().to_string(),
                         ));
                     }
                     cx.notify();
                 }
-                TextFieldEvent::EditingFinished => {
+                InputEvent::Blur => {
+                    // The retained editing menu may temporarily own keyboard focus.
+                    if field.read(cx).has_selection_focus(w, cx)
+                        || menu_owner
+                            .upgrade()
+                            .is_some_and(|f| f.read(cx).context_menu(cx).is_some())
+                    {
+                        return;
+                    }
                     this.editing = None;
                     cx.notify();
                 }
@@ -105,7 +112,7 @@ impl WindowTabBar {
             }
         });
         editor.read(cx).focus_handle(cx).focus(w, cx);
-        self.native.editor = Some((id, editor, sub));
+        self.native.editor = Some((id, frame, sub));
     }
     fn strip(&self, w: &Window, cx: &App) -> Div {
         let provider = ColorProvider::current(cx);

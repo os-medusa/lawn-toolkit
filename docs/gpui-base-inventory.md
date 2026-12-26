@@ -1,5 +1,7 @@
 # GPUI Base inventory and integration roadmap (1.1.0 / Fast 0.1.24)
 
+> Historical compatibility audit of the original Lawn GUI API. The Base-first migration intentionally changes standard-control event semantics and names without preserving the old GUI API. See [current standard controls](base-controls.md), [inputs](base-inputs.md), [collections](base-collections.md), and [migration policy](base-first-migration.md). Previously recorded qualifications do not validate the new migration.
+
 This is a compatibility inventory, not a claim that every upstream primitive
 can be enabled. It covers the public component families exported by
 `gpui-base` 1.1.0, including its plotting and behavior modules. The

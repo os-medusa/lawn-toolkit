@@ -1,15 +1,13 @@
 # User avatar
 
-`ui::user_avatar::UserAvatar` is a passive account image for profile
+`ui::avatar::avatar` is a passive account image for profile
 and login-related UI. It composes gpui-base Avatar, AvatarImage and
 AvatarFallback with a named native accessibility image role, Lawn
 colors, a circular clip, and an application-provided fallback string.
 
 ```rust
-use lawn_toolkit::ui::user_avatar::UserAvatar;
-let avatar = UserAvatar::new("account-avatar", "Demo user", "DU")
-    .diameter(48.0);
-let avatar_with_photo = avatar.image(decoded_raster);
+use lawn_toolkit::ui::avatar::avatar;
+let element = avatar("account-avatar", "Demo user", "DU", 48.0, Some(&decoded_raster), window, cx);
 ```
 
 Supply the full accessible account name and localized fallback initials.

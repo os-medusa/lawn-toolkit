@@ -1,23 +1,20 @@
 # Data tables
 
-`ui::data_table` provides a small, read-only table for diagnostic lists,
+`ui::table` provides a small, read-only table for diagnostic lists,
 device properties, and similar data. It is available with the default
 `gpui-fast` feature. It uses the existing Lawn theme, label renderer, and
 color recipes, and gpui-base's table, row, header, and cell semantics.
 The caller owns the data; there is no second model or global initialization.
 
 ```rust
-use lawn_toolkit::ui::data_table::{DataColumn, DataRow, DataTable};
+use lawn_toolkit::ui::table::{DataColumn, DataRow, TableData, table};
 
-let table = DataTable::new(
-    "display-capabilities",
-    "Display capabilities",
-    vec![DataColumn::new("Property").weight(2.0), DataColumn::new("Value")],
-    vec![
+let columns = [DataColumn::new("Property").weight(2.0), DataColumn::new("Value")];
+let rows = [
         DataRow::new("resolution", ["Resolution", "2880 × 1800"]),
         DataRow::new("hdr", ["HDR", "Supported"]),
-    ],
-)?;
+    ];
+let table = table("display-capabilities", "Display capabilities", TableData::new(&columns, &rows)?, window, cx);
 ```
 
 Return the table as an element inside an existing GPUI view. Column weights

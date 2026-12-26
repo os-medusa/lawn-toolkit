@@ -61,6 +61,12 @@ impl ListGeometry {
     }
 }
 
+/// Generic variable-size lists use Base directly. The retained, fixed-height native
+/// `ListView` below deliberately keeps its ScrollView, row-entity recycling and anchoring.
+#[cfg(feature = "gpui-fast")]
+pub use gpui_base::{
+    VirtualList, VirtualListScrollHandle, h_virtual_list, v_virtual_list, virtual_list,
+};
 #[cfg(feature = "gpui-fast")]
 pub use native::ListView;
 #[cfg(feature = "gpui-fast")]

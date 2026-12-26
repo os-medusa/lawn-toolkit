@@ -80,8 +80,6 @@ pub struct SegmentedControl {
     has_frame_source: bool,
     enabled: bool,
     pub on_current_changed: Option<Box<dyn FnMut(usize)>>,
-    #[cfg(feature = "gpui-fast")]
-    focus: Vec<(gpui::FocusHandle, gpui::Subscription)>,
 }
 
 impl SegmentedControl {
@@ -107,8 +105,6 @@ impl SegmentedControl {
             has_frame_source: false,
             enabled: true,
             on_current_changed: None,
-            #[cfg(feature = "gpui-fast")]
-            focus: Vec::new(),
         }
     }
     /// The tab-bar variant of the same control (Cutefish TabBar).
@@ -133,8 +129,6 @@ impl SegmentedControl {
         self.glide.stop();
         self.plate_position = self.current as f64;
         self.plate_stretch = 0.0;
-        #[cfg(feature = "gpui-fast")]
-        self.focus.clear();
     }
     pub fn set_current_index(&mut self, index: usize, animated: bool) {
         if index >= self.count() || index == self.current {
@@ -298,9 +292,11 @@ mod native {
     use super::*;
     use crate::ui::{color_provider::ColorProvider, geometry::Color};
     use gpui::{
-        Bounds, BoxShadow, Context, Hsla, KeyDownEvent, KeyUpEvent, MouseButton, Render, Rgba,
+        Axis, Bounds, BoxShadow, Context, Hsla, MouseButton, Render, Rgba,
         Window, canvas, div, fill, point, prelude::*, px, size,
     };
+
+    use gpui_base::{Radio, RadioGroup, Tab, Tabs};
 
     fn hsla(c: Color) -> Hsla {
         Rgba::from(c).into()
@@ -310,17 +306,6 @@ mod native {
             self.tick(cx.background_executor().now());
             if self.is_gliding() || self.press_deadline.is_some() {
                 window.request_animation_frame();
-            }
-            while self.focus.len() < self.count() {
-                let i = self.focus.len();
-                let handle = cx.focus_handle().tab_stop(true);
-                let subscription = cx.on_blur(&handle, window, move |this, _, cx| {
-                    if this.pressed == Some(i) {
-                        this.set_pressed(None, cx.background_executor().now());
-                        cx.notify();
-                    }
-                });
-                self.focus.push((handle, subscription));
             }
             let colors = ColorProvider::current(cx);
             let theme = colors.theme();
@@ -413,7 +398,7 @@ mod native {
                     MouseButton::Left,
                     cx.listener(|this, _, _, cx| {
                         if this.pressed.is_some() {
-                            this.release(None, cx.background_executor().now());
+                            this.set_pressed(None, cx.background_executor().now());
                             cx.notify();
                         }
                     }),
@@ -422,7 +407,7 @@ mod native {
                     MouseButton::Left,
                     cx.listener(|this, _, _, cx| {
                         if this.pressed.is_some() {
-                            this.release(None, cx.background_executor().now());
+                            this.set_pressed(None, cx.background_executor().now());
                             cx.notify();
                         }
                     }),
@@ -431,74 +416,55 @@ mod native {
             if !theme.font_family.is_empty() {
                 root = root.font_family(theme.font_family.clone());
             }
+            let mut segments = Vec::with_capacity(count);
             for (i, label) in self.items.iter().enumerate() {
-                let mut segment = div()
-                    .id(("segment", i))
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .overflow_hidden()
-                    .text_color(hsla(colors.get(self.text_color_id(i))))
-                    .child(div().min_w_0().truncate().child(label.clone()));
-                if self.enabled {
-                    segment = segment
-                        .track_focus(&self.focus[i].0)
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, _, window, cx| {
-                                this.focus[i].0.focus(window, cx);
-                                this.press(Some(i), cx.background_executor().now());
-                                cx.notify();
-                                cx.stop_propagation();
-                            }),
-                        )
-                        .on_mouse_up(
-                            MouseButton::Left,
-                            cx.listener(move |this, _, _, cx| {
-                                this.release(Some(i), cx.background_executor().now());
-                                cx.notify();
-                                cx.stop_propagation();
-                            }),
-                        )
-                        .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
-                            // In Cutefish's window, Tab/Shift+Tab traverse focus stops.
-                            let modifiers = &event.keystroke.modifiers;
-                            if event.keystroke.key == "tab"
-                                && !modifiers.alt
-                                && !modifiers.control
-                                && !modifiers.platform
-                                && !modifiers.function
-                            {
-                                if modifiers.shift {
-                                    window.focus_prev(cx);
-                                } else {
-                                    window.focus_next(cx);
-                                }
-                                cx.stop_propagation();
-                                return;
-                            }
-                            if event.keystroke.key == "space"
-                                && !event.keystroke.modifiers.modified()
-                            {
-                                this.press(Some(i), cx.background_executor().now());
-                                cx.notify();
-                                cx.stop_propagation();
-                            }
-                        }))
-                        .on_key_up(cx.listener(move |this, event: &KeyUpEvent, _, cx| {
-                            if event.keystroke.key == "space" && this.pressed == Some(i) {
-                                this.release(Some(i), cx.background_executor().now());
-                                cx.notify();
-                                cx.stop_propagation();
-                            }
-                        }));
-                }
-                root = root.child(segment);
+                let text_color = hsla(colors.get(self.text_color_id(i)));
+                let title = div().min_w_0().truncate().child(label.clone());
+                let selected = i == self.current;
+                let owner = cx.weak_entity();
+                let activate = move |cx: &mut gpui::App| {
+                    let _ = owner.update(cx, |this, cx| {
+                        this.set_pressed(None, cx.background_executor().now());
+                        if this.enabled { this.pick(i); }
+                        cx.notify();
+                    });
+                };
+                // All activating input, including arrows inside a RadioGroup,
+                // comes from Base. A pointer down only starts the original
+                // 50ms visual highlight: it never moves focus or selects.
+                let paint_press = cx.listener(move |this, _: &gpui::MouseDownEvent, _, cx| {
+                    this.press(Some(i), cx.background_executor().now());
+                    cx.notify();
+                });
+                let label = label.clone();
+                let id = ("segment", i);
+                let option = match style {
+                    Style::Segmented => Radio::new(id)
+                        .checked(selected).disabled(!self.enabled)
+                        .accessibility_label(label).set_position(i + 1, count)
+                        .flex_1().min_w_0().h_full().flex().items_center().justify_center()
+                        .overflow_hidden().text_color(text_color).child(title)
+                        .when(self.enabled, |el| el.on_mouse_down(MouseButton::Left, paint_press))
+                        .on_change(move |checked, _, _, cx| if checked { activate(cx); })
+                        .into_any_element(),
+                    Style::Tabs => Tab::new(id)
+                        .selected(selected).disabled(!self.enabled)
+                        .accessibility_label(label).set_position(i + 1, count)
+                        .flex_1().min_w_0().h_full().flex().items_center().justify_center()
+                        .overflow_hidden().text_color(text_color).child(title)
+                        .when(self.enabled, |el| el.on_mouse_down(MouseButton::Left, paint_press))
+                        .on_click(move |_, _, cx| activate(cx))
+                        .into_any_element(),
+                };
+                segments.push(option);
             }
-            root
+            let options = match style {
+                Style::Segmented => RadioGroup::new("segment-options").axis(Axis::Horizontal)
+                    .flex().flex_row().size_full().children(segments).into_any_element(),
+                Style::Tabs => Tabs::new("segment-tabs").axis(Axis::Horizontal)
+                    .flex().flex_row().size_full().children(segments).into_any_element(),
+            };
+            root.child(options)
         }
     }
 }

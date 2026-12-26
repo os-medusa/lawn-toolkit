@@ -40,7 +40,16 @@ GPUI's window and rendering APIs will replace the old Skia/Wayland rendering
 internals wherever equivalent capabilities already exist. No new blur engine
 or custom compositor effect is included. See [remaining native gaps](docs/remaining-native-gaps.md) for the exact platform and renderer boundaries. Optional Wayland extensions use shipped protocol descriptions, without changing stock GPUI native surface roles. See [the stock-GPUI extension plan](docs/stock-gpui-extension-plan.md) for the no-permanent-fork approach.
 
-## Lawn additions and gpui-base reuse
+## Base-first GUI API
+
+The standard GUI API now uses actual gpui-base primitives, styled with the
+Lawn theme. Import raw Base primitives from `lawn_toolkit::components`; use
+`ui::controls` and `ui::input` for Lawn presentation. Initialize exactly
+once per application with `ui::init`. Read the [breaking migration guide](docs/base-first-migration.md),
+[collections](docs/base-collections.md), and [input migration](docs/base-inputs.md).
+The model-only and specialized native desktop contracts remain separate.
+
+### Lawn additions and gpui-base reuse
 
 The following are new Lawn APIs, not claims of a Cutefish upstream port.
 They retain the existing Lawn theme and use the pinned Base primitives
@@ -49,14 +58,14 @@ where the public behavior matches.
 | Module | Purpose |
 | --- | --- |
 | ui/color_palette | Accessible color radio palette on gpui-base ColorSwatch, with exact Lawn colors and transparency preview |
-| ui/data_table | Lawn-styled read-only tables for small data sets; gpui-base table semantics, no separate data model; see [data tables](docs/data-table.md) |
-| ui/disclosure_section | Expandable settings section with gpui-base Accordion activation/mounting and Lawn focus restoration; see [disclosure sections](docs/disclosure-section.md) |
-| ui/pagination_bar | Controlled page navigation using gpui-base PaginationState and native actions; see [pagination](docs/pagination-bar.md) |
-| ui/navigation_stack | Immediate retained browser-style history on gpui-base NavStack, with guarded focus transfer |
+| ui/table | Lawn-styled read-only tables for small data sets; gpui-base table semantics, no separate data model; see [data tables](docs/data-table.md) |
+| ui/accordion | Expandable settings section with gpui-base Accordion activation/mounting and Lawn focus restoration; see [disclosure sections](docs/disclosure-section.md) |
+| ui/pagination | Controlled page navigation using gpui-base PaginationState and native actions; see [pagination](docs/pagination-bar.md) |
+| ui/nav_stack | Immediate retained browser-style history on gpui-base NavStack, with guarded focus transfer |
 | ui/sparkline | Passive bounded telemetry line using gpui-base scales and shapes; see [sparklines](docs/sparkline.md) |
-| ui/split_view | Styled gpui-base resizable multi-pane layout, separate from existing SidebarDivider |
+| ui/resizable | Styled gpui-base resizable multi-pane layout, separate from existing SidebarDivider |
 | ui/tooltip | Shared named tooltip content in the Dock style, without a second host |
-| ui/user_avatar | Passive named account image and decorative account badge with gpui-base image/fallback slots |
+| ui/avatar | Passive named account image and decorative account badge with gpui-base image/fallback slots |
 
 See [the gpui-base component integration guide](docs/gpui-base-components.md)
 for the compatibility decisions and how to avoid multiple state owners.

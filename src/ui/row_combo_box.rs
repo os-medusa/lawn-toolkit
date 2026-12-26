@@ -71,8 +71,8 @@ impl RowComboBox {
     pub fn trailing_overhang(&self, theme: &Theme) -> f64 {
         (3. / 16. * 14. + theme.small_spacing).round()
     }
-    pub fn is_menu_open(&self) -> bool {
-        self.inner.is_menu_open()
+    pub fn is_menu_open(&self, cx: &App) -> bool {
+        self.inner.is_menu_open(cx)
     }
 }
 impl ComboOwner for RowComboBox {

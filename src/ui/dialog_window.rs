@@ -137,9 +137,8 @@ mod native {
     };
     use gpui::{
         AnyView, AnyWindowHandle, App, Bounds, Context, Div, Entity, EventEmitter, FocusHandle,
-        KeyDownEvent, KeyUpEvent, MouseButton, Render, Rgba, Role, Task, Window,
-        WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions, div,
-        prelude::*, px, size,
+        KeyDownEvent, MouseButton, Render, Rgba, Task, Window, WindowBackgroundAppearance,
+        WindowBounds, WindowHandle, WindowKind, WindowOptions, div, prelude::*, px, size,
     };
     use std::{cell::Cell, rc::Rc};
     pub(in crate::ui) fn at(r: RectF) -> Div {
@@ -202,7 +201,6 @@ mod native {
         label: Label,
         primary: bool,
         destructive: bool,
-        pressed: bool,
         enabled: bool,
         focus: FocusHandle,
         fill: bool,
@@ -218,7 +216,6 @@ mod native {
                 label,
                 primary,
                 destructive: false,
-                pressed: false,
                 enabled: true,
                 focus: cx.focus_handle(),
                 fill: false,
@@ -238,9 +235,6 @@ mod native {
         }
         pub fn set_enabled(&mut self, v: bool) {
             self.enabled = v;
-            if !v {
-                self.pressed = false;
-            }
         }
         pub fn text_width(&self, w: &Window, cx: &App) -> f64 {
             self.label.size_hint(w, cx).width
@@ -258,7 +252,6 @@ mod native {
     impl Render for DialogButton {
         fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let p = ColorProvider::current(cx);
-            let pressed = self.pressed && self.enabled;
             let text = p.get(if self.destructive {
                 ColorId::DialogButtonDestructiveText
             } else if self.primary {
@@ -266,45 +259,33 @@ mod native {
             } else {
                 ColorId::AlertText
             });
-            let mut bg = p.get(if self.destructive {
+            let bg = p.get(if self.destructive {
                 ColorId::DialogButtonDestructiveBackground
             } else if self.primary {
                 ColorId::Highlight
-            } else if pressed {
-                ColorId::DialogButtonBackgroundPressed
             } else {
                 ColorId::DialogButtonBackground
             });
-            if pressed && (self.primary || self.destructive) {
-                bg = pressed_accent(bg, p.dark_mode());
-            }
+            let active = if self.primary || self.destructive {
+                pressed_accent(bg, p.dark_mode())
+            } else {
+                p.get(ColorId::DialogButtonBackgroundPressed)
+            };
             let ring = if self.primary && !self.destructive {
                 p.get(ColorId::Highlight).with_alpha(0.3)
             } else {
                 p.get(ColorId::DialogButtonFocusRing)
             };
             let hint = self.size_hint(w, cx);
-            let mut el = div()
-                .id("dialog-button")
-                .role(Role::Button)
-                .aria_label(self.label.text().to_owned())
-                .aria_disabled(!self.enabled)
-                .relative()
+            let button = gpui_base::Button::new("dialog-button")
+                .track_focus(&self.focus)
+                .accessibility_label(self.label.text().to_owned())
+                .disabled(!self.enabled)
+                .size_full()
                 .rounded_full()
                 .bg(Rgba::from(bg))
+                .active(move |s| s.bg(Rgba::from(active)))
                 .opacity(if self.enabled { 1. } else { 0.5 })
-                .child(self.label.element_with_color(Some(text), w, cx).size_full());
-            el = if self.fill {
-                el.size_full()
-            } else {
-                el.w(px(hint.width as f32)).h(px(hint.height as f32))
-            };
-            if !self.enabled {
-                return el;
-            }
-            let focus = self.focus.clone();
-            el.track_focus(&self.focus)
-                .tab_stop(true)
                 .focus_visible(move |s| {
                     s.shadow(vec![gpui::BoxShadow {
                         color: Rgba::from(ring).into(),
@@ -314,47 +295,20 @@ mod native {
                         inset: false,
                     }])
                 })
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |s, _, w, cx| {
-                        focus.focus(w, cx);
-                        s.pressed = true;
-                        cx.stop_propagation();
-                        cx.notify();
-                    }),
-                )
-                .on_mouse_up(
-                    MouseButton::Left,
-                    cx.listener(|s, _, _, cx| {
-                        if std::mem::take(&mut s.pressed) {
-                            cx.emit(ButtonClicked);
-                        }
-                        cx.stop_propagation();
-                        cx.notify();
-                    }),
-                )
-                .on_mouse_up_out(
-                    MouseButton::Left,
-                    cx.listener(|s, _, _, cx| {
-                        if std::mem::take(&mut s.pressed) {
-                            cx.notify();
-                        }
-                    }),
-                )
-                .on_key_down(cx.listener(|s, e: &KeyDownEvent, _, cx| {
-                    if e.keystroke.key == "space" && !e.keystroke.modifiers.modified() {
-                        s.pressed = true;
-                        cx.notify();
-                        cx.stop_propagation();
-                    }
-                }))
-                .on_key_up(cx.listener(|s, e: &KeyUpEvent, _, cx| {
-                    if e.keystroke.key == "space" && std::mem::take(&mut s.pressed) {
-                        cx.emit(ButtonClicked);
-                        cx.notify();
-                        cx.stop_propagation();
-                    }
-                }))
+                .child(self.label.element_with_color(Some(text), w, cx).size_full())
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(ButtonClicked)));
+            // The native dialog drags by its background. Stop button presses
+            // at its boundary *after* Base receives them; do not add a second
+            // click, focus, keyboard, or pressed-state handler here.
+            let boundary = div().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+            if self.fill {
+                boundary.size_full().child(button)
+            } else {
+                boundary
+                    .w(px(hint.width as f32))
+                    .h(px(hint.height as f32))
+                    .child(button)
+            }
         }
     }
     pub struct AlertView {
@@ -595,7 +549,10 @@ mod native {
                 .relative()
                 .bg(Rgba::from(bg))
                 .on_mouse_down(MouseButton::Left, |_, w, _| w.start_window_move())
-                .on_key_down(cx.listener(|s, e: &KeyDownEvent, w, cx| {
+                // Enter means the dialog's default action even when Cancel has
+                // focus. Capture before Base buttons interpret Enter as a click
+                // on the focused control; Space still activates that control.
+                .capture_key_down(cx.listener(|s, e: &KeyDownEvent, w, cx| {
                     if e.keystroke.modifiers.modified() {
                         return;
                     }
