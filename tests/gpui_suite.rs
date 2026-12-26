@@ -63,3 +63,6 @@ mod gpui_search_field_test;
 
 #[path = "gpui_progress_base_test.rs"]
 mod gpui_progress_base_test;
+
+#[path = "gpui_toggle_contract_test.rs"]
+mod gpui_toggle_contract_test;
