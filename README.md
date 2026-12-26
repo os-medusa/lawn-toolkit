@@ -27,15 +27,9 @@ Reference revision: [b7f50cfaec9c6a78c5591e34afbeadcead5c2765](https://github.co
 | ui/menu, combo_box, row_combo_box, drop_down_popup | Native menus, selections, dropdowns and editable completion; native arrow path; compositor glass remains limited |
 | ui/image, image_info, image_view, animated_image, zoomable_image_view, icon | Native images, animation, zoom and theme lookup; see [images.md](docs/images.md) and [optional native codecs](docs/native-image-codecs.md) for limitations |
 | ui/list_view, cell_layout | Native virtualized lists and cell layouts |
-| ui/data_table | Lawn-styled read-only tables for small data sets; gpui-base table semantics, no separate data model; see [data tables](docs/data-table.md) |
-| ui/disclosure_section | Expandable settings section with gpui-base Accordion activation/mounting and Lawn focus restoration; see [disclosure sections](docs/disclosure-section.md) |
-| ui/pagination_bar | Controlled page navigation using gpui-base PaginationState and native actions; see [pagination](docs/pagination-bar.md) |
-| ui/split_view | Styled gpui-base resizable multi-pane layout, separate from existing SidebarDivider |
 | base | Core desktop utilities, Linux processes/event loop/inotify, settings, MIME registry, locale and gettext; see [base-port.md](docs/base-port.md) and [system-port.md](docs/system-port.md) |
 | ui/animation, layout, path, rounded/bubble shapes | Native GPUI math/geometry and animation; stock rendering, documented Skia differences |
 | ui/dialog_window, about_dialog, toast, file_chooser | Native GPUI dialogs and optional Linux portal; see [dialogs.md](docs/dialogs.md) |
-| ui/tooltip | Shared named tooltip content in the Dock style, without a second host |
-| ui/user_avatar | Passive named account image with gpui-base ready-image/fallback slots |
 | ui/painter, canvas_2d, bitmap, raster_image, retained_bitmap | Native GPUI scene and dynamic texture adapters; existing CPU bitmap library; see [painting](docs/painting.md), [raster](docs/raster.md) and [retained bitmap](docs/retained-bitmap.md) |
 | ui/application, window, clipboard, drag, file_drop_area | Native GPUI lifecycle and input, plus state persistence; see [platform](docs/platform.md) |
 | ui/view, keys, event, touch, test_driver, test_input | Native entities and test input routing; see [view/events](docs/view-events-tests.md) |
@@ -45,6 +39,24 @@ Reference revision: [b7f50cfaec9c6a78c5591e34afbeadcead5c2765](https://github.co
 GPUI's window and rendering APIs will replace the old Skia/Wayland rendering
 internals wherever equivalent capabilities already exist. No new blur engine
 or custom compositor effect is included. See [remaining native gaps](docs/remaining-native-gaps.md) for the exact platform and renderer boundaries. Optional Wayland extensions use shipped protocol descriptions, without changing stock GPUI native surface roles. See [the stock-GPUI extension plan](docs/stock-gpui-extension-plan.md) for the no-permanent-fork approach.
+
+## Lawn additions and gpui-base reuse
+
+The following are new Lawn APIs, not claims of a Cutefish upstream port.
+They retain the existing Lawn theme and use the pinned Base primitives
+where the public behavior matches.
+
+| Module | Purpose |
+| --- | --- |
+| ui/data_table | Lawn-styled read-only tables for small data sets; gpui-base table semantics, no separate data model; see [data tables](docs/data-table.md) |
+| ui/disclosure_section | Expandable settings section with gpui-base Accordion activation/mounting and Lawn focus restoration; see [disclosure sections](docs/disclosure-section.md) |
+| ui/pagination_bar | Controlled page navigation using gpui-base PaginationState and native actions; see [pagination](docs/pagination-bar.md) |
+| ui/split_view | Styled gpui-base resizable multi-pane layout, separate from existing SidebarDivider |
+| ui/tooltip | Shared named tooltip content in the Dock style, without a second host |
+| ui/user_avatar | Passive named account image with gpui-base ready-image/fallback slots |
+
+See [the gpui-base component integration guide](docs/gpui-base-components.md)
+for the compatibility decisions and how to avoid multiple state owners.
 
 ## Native demo
 
