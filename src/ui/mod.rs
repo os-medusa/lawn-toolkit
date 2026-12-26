@@ -13,6 +13,8 @@ pub use theme_state::init;
 pub mod button;
 #[cfg(feature = "gpui-fast")]
 pub mod data_table;
+#[cfg(feature = "gpui-fast")]
+pub mod disclosure_section;
 pub mod check_box;
 pub mod editable_text;
 pub mod label;

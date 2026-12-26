@@ -69,3 +69,6 @@ mod gpui_toggle_contract_test;
 
 #[path = "gpui_data_table_test.rs"]
 mod gpui_data_table_test;
+
+#[path = "gpui_disclosure_section_test.rs"]
+mod gpui_disclosure_section_test;
