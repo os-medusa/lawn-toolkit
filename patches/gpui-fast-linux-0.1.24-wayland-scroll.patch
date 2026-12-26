@@ -1,0 +1,861 @@
+--- a/src/fast/mod.rs
++++ b/src/fast/mod.rs
+@@ -16,6 +16,8 @@
+ #[cfg(feature = "wayland")]
+ pub(crate) mod wayland_viewport;
+ #[cfg(feature = "wayland")]
++pub(crate) mod wayland_finger;
++#[cfg(feature = "wayland")]
+ pub(crate) mod wayland_wheel;
+ #[cfg(feature = "x11")]
+ pub(crate) mod x11_compositor;
+--- /dev/null
++++ b/src/fast/wayland_finger.rs
+@@ -0,0 +1,368 @@
++// SPDX-License-Identifier: Apache-2.0
++//! Accumulate actual wl_pointer axis-source/motion/stop events until frame.
++//! Only the finger source guarantees termination. Track physical axes (not
++//! Shift-remapped GUI axes), ignore the zero companion axes sent by some
++//! compositors, and never manufacture a release from an inactivity timer.
++use wayland_client::{
++    WEnum,
++    protocol::wl_pointer::{Axis, AxisSource, Event},
++};
++
++#[derive(Clone, Copy, Debug, Eq, PartialEq)]
++pub(crate) enum FingerPhase {
++    Started,
++    Moved,
++}
++
++#[derive(Clone, Copy, Debug)]
++pub(crate) struct ScrollFrame {
++    pub source: AxisSource,
++    /// Wayland's original surface-local vector, positive down/right.
++    pub raw: [f64; 2],
++    pub axes: bool,
++    pub finger_motion: Option<FingerPhase>,
++    pub ended: bool,
++    pub cancelled: bool,
++}
++
++pub(crate) struct FingerScroll {
++    source: Option<AxisSource>,
++    last_non_finger: AxisSource,
++    raw: [f64; 2],
++    axes: bool,
++    moved: u8,
++    stopped: u8,
++    active: u8,
++}
++impl Default for FingerScroll {
++    fn default() -> Self {
++        Self {
++            source: None,
++            last_non_finger: AxisSource::Wheel,
++            raw: [0.; 2],
++            axes: false,
++            moved: 0,
++            stopped: 0,
++            active: 0,
++        }
++    }
++}
++fn axis_index(axis: Axis) -> Option<usize> {
++    match axis {
++        Axis::HorizontalScroll => Some(0),
++        Axis::VerticalScroll => Some(1),
++        _ => None,
++    }
++}
++impl FingerScroll {
++    pub(crate) fn observe(&mut self, event: &Event) {
++        match event {
++            Event::AxisSource {
++                axis_source: WEnum::Value(source),
++            } => self.source = Some(*source),
++            Event::Axis {
++                axis: WEnum::Value(axis),
++                value,
++                ..
++            } => {
++                if let Some(i) = axis_index(*axis) {
++                    self.axes = true;
++                    self.raw[i] += *value;
++                    if *value != 0. {
++                        self.moved |= 1 << i;
++                        // If a compositor resumes this axis within the same
++                        // group, the later nonzero motion owns its final state.
++                        self.stopped &= !(1 << i);
++                    }
++                }
++            }
++            Event::AxisStop {
++                axis: WEnum::Value(axis),
++                ..
++            } => {
++                if let Some(i) = axis_index(*axis) {
++                    self.stopped |= 1 << i;
++                }
++            }
++            _ => (),
++        }
++    }
++    /// Resolve source only at frame: axis_source and discrete metadata need
++    /// not arrive in a particular order. An omitted source may continue an
++    /// already-authoritative finger sequence on this exact pointer; it
++    /// cannot create a new one. Notches identify a non-finger input.
++    pub(crate) fn finish(&mut self, notches: bool) -> ScrollFrame {
++        let received = self.axes || self.stopped != 0 || notches;
++        let explicit = self.source.take();
++        let source = explicit.unwrap_or_else(|| {
++            if notches {
++                AxisSource::Wheel
++            } else if self.active != 0 {
++                AxisSource::Finger
++            } else {
++                self.last_non_finger
++            }
++        });
++        let raw = std::mem::take(&mut self.raw);
++        let axes = std::mem::take(&mut self.axes);
++        let moved = std::mem::take(&mut self.moved);
++        let stopped = std::mem::take(&mut self.stopped);
++        let mut frame = ScrollFrame {
++            source,
++            raw,
++            axes,
++            finger_motion: None,
++            ended: false,
++            cancelled: false,
++        };
++        if !received {
++            return frame;
++        }
++        match source {
++            AxisSource::Finger => {
++                let was_active = self.active != 0;
++                if moved != 0 {
++                    frame.finger_motion = Some(if was_active {
++                        FingerPhase::Moved
++                    } else {
++                        FingerPhase::Started
++                    });
++                }
++                self.active |= moved;
++                let had_motion = self.active != 0;
++                self.active &= !stopped;
++                frame.ended = had_motion && self.active == 0;
++            }
++            _ => {
++                frame.cancelled = self.active != 0;
++                self.active = 0;
++                self.last_non_finger = source;
++            }
++        }
++        frame
++    }
++    /// Focus/pointer/seat withdrawal is cancellation, never a kinetic lift.
++    /// The owner must deliver at most one zero-delta Cancelled to the old
++    /// live window, and must not transfer active axes to the new owner.
++    pub(crate) fn cancel(&mut self) -> bool {
++        let was_active = self.active != 0;
++        *self = Self::default();
++        was_active
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::{io::Write, os::unix::net::UnixStream};
++    use wayland_client::{
++        Connection, Dispatch, Proxy, QueueHandle,
++        protocol::{wl_compositor, wl_registry, wl_seat, wl_surface},
++    };
++
++    #[derive(Default)]
++    struct Receiver {
++        finger: FingerScroll,
++        frames: Vec<ScrollFrame>,
++        notches: bool,
++        cancellations: u32,
++    }
++    impl Dispatch<wl_compositor::WlCompositor, ()> for Receiver {
++        fn event(
++            _: &mut Self,
++            _: &wl_compositor::WlCompositor,
++            _: wl_compositor::Event,
++            _: &(),
++            _: &Connection,
++            _: &QueueHandle<Self>,
++        ) {
++        }
++    }
++    impl Dispatch<wl_surface::WlSurface, ()> for Receiver {
++        fn event(
++            _: &mut Self,
++            _: &wl_surface::WlSurface,
++            _: wl_surface::Event,
++            _: &(),
++            _: &Connection,
++            _: &QueueHandle<Self>,
++        ) {
++        }
++    }
++    impl Dispatch<wl_registry::WlRegistry, ()> for Receiver {
++        fn event(
++            _: &mut Self,
++            _: &wl_registry::WlRegistry,
++            _: wl_registry::Event,
++            _: &(),
++            _: &Connection,
++            _: &QueueHandle<Self>,
++        ) {
++        }
++    }
++    impl Dispatch<wl_seat::WlSeat, ()> for Receiver {
++        fn event(
++            _: &mut Self,
++            _: &wl_seat::WlSeat,
++            _: wl_seat::Event,
++            _: &(),
++            _: &Connection,
++            _: &QueueHandle<Self>,
++        ) {
++        }
++    }
++    impl Dispatch<wayland_client::protocol::wl_pointer::WlPointer, ()> for Receiver {
++        fn event(
++            state: &mut Self,
++            _: &wayland_client::protocol::wl_pointer::WlPointer,
++            event: Event,
++            _: &(),
++            _: &Connection,
++            _: &QueueHandle<Self>,
++        ) {
++            match event {
++                Event::Frame => state
++                    .frames
++                    .push(state.finger.finish(std::mem::take(&mut state.notches))),
++                Event::AxisValue120 { .. } | Event::AxisDiscrete { .. } => state.notches = true,
++                Event::Leave { .. } => {
++                    state.cancellations += u32::from(state.finger.cancel());
++                    state.notches = false;
++                }
++                _ => state.finger.observe(&event),
++            }
++        }
++    }
++    /// An anonymous actual protocol socket with wayland-client generated
++    /// wl_pointer dispatch. The peer only sends the core protocol events
++    /// below; no named display, host seat, privileged device or live app.
++    #[test]
++    fn wire_finger_diagonal_axis_stop_source_order_and_cancel() {
++        let (socket, mut peer) = UnixStream::pair().unwrap();
++        let connection = Connection::from_socket(socket).unwrap();
++        let mut queue = connection.new_event_queue::<Receiver>();
++        let qh = queue.handle();
++        let registry = connection.display().get_registry(&qh, ());
++        let seat = registry.bind::<wl_seat::WlSeat, _, _>(1, 9, &qh, ());
++        let pointer = seat.get_pointer(&qh, ());
++        let compositor = registry.bind::<wl_compositor::WlCompositor, _, _>(2, 5, &qh, ());
++        let surface = compositor.create_surface(&qh, ());
++        connection.flush().unwrap();
++        let id = pointer.id().protocol_id();
++
++        fn emit(peer: &mut UnixStream, id: u32, opcode: u16, fields: &[u32]) {
++            let size = ((2 + fields.len()) * 4) as u32;
++            let mut bytes = Vec::new();
++            bytes.extend_from_slice(&id.to_ne_bytes());
++            bytes.extend_from_slice(&((size << 16) | u32::from(opcode)).to_ne_bytes());
++            for field in fields {
++                bytes.extend_from_slice(&field.to_ne_bytes());
++            }
++            peer.write_all(&bytes).unwrap();
++        }
++        // Core wl_pointer opcodes: axis 4, frame 5, source 6, stop 7,
++        // value120 9. Axis enum vertical=0, horizontal=1, source finger=1.
++        let axis = |peer: &mut UnixStream, axis: u32, value: i32| {
++            emit(peer, id, 4, &[10, axis, (value * 256) as u32])
++        };
++        let source = |peer: &mut UnixStream, source: u32| emit(peer, id, 6, &[source]);
++        let stop = |peer: &mut UnixStream, axis: u32| emit(peer, id, 7, &[11, axis]);
++        let frame = |peer: &mut UnixStream| emit(peer, id, 5, &[]);
++        // Actual Cutefish sends a zero companion axis. Source after axis
++        // must still be resolved for the full frame.
++        axis(&mut peer, 1, 12);
++        axis(&mut peer, 0, 0);
++        source(&mut peer, 1);
++        frame(&mut peer);
++        // A diagonal sequence loses just horizontal: keep vertical active.
++        source(&mut peer, 1);
++        axis(&mut peer, 0, 7);
++        stop(&mut peer, 1);
++        frame(&mut peer);
++        // Omitted source on stop of the last active physical axis.
++        stop(&mut peer, 0);
++        frame(&mut peer);
++        // Duplicate/unmatched stop must never synthesize a kinetic release.
++        source(&mut peer, 1);
++        stop(&mut peer, 0);
++        frame(&mut peer);
++        // Native finger starts again, then actual non-finger source switches
++        // ownership. Wheel notch metadata can precede its source.
++        source(&mut peer, 1);
++        axis(&mut peer, 1, -8);
++        frame(&mut peer);
++        emit(&mut peer, id, 9, &[0, 120]);
++        source(&mut peer, 0);
++        axis(&mut peer, 0, 10);
++        frame(&mut peer);
++        // All expected bytes were already written on the anonymous peer.
++        // Bounded nonblocking reads fail on missing events instead of hanging
++        // the test waiting for a gesture that never terminates.
++        fn read_frames(
++            queue: &mut wayland_client::EventQueue<Receiver>,
++            receiver: &mut Receiver,
++            count: usize,
++        ) {
++            for _ in 0..16 {
++                queue.dispatch_pending(receiver).unwrap();
++                if receiver.frames.len() >= count {
++                    break;
++                }
++                if let Some(read) = queue.prepare_read() {
++                    read.read().unwrap();
++                }
++            }
++            queue.dispatch_pending(receiver).unwrap();
++            assert_eq!(receiver.frames.len(), count);
++        }
++        let mut receiver = Receiver::default();
++        read_frames(&mut queue, &mut receiver, 6);
++        let f = &receiver.frames;
++        assert!(f[0].axes && f[1].axes && !f[2].axes);
++        assert_eq!(
++            (f[0].source, f[0].raw, f[0].finger_motion, f[0].ended),
++            (
++                AxisSource::Finger,
++                [12., 0.],
++                Some(FingerPhase::Started),
++                false
++            )
++        );
++        assert_eq!(
++            (f[1].raw, f[1].finger_motion, f[1].ended),
++            ([0., 7.], Some(FingerPhase::Moved), false)
++        );
++        assert!(f[2].ended && f[2].finger_motion.is_none());
++        assert!(!f[3].ended && f[3].finger_motion.is_none());
++        assert_eq!(f[4].finger_motion, Some(FingerPhase::Started));
++        assert!(f[5].cancelled && !f[5].ended);
++        assert_eq!((f[5].source, f[5].raw), (AxisSource::Wheel, [0., 10.]));
++        source(&mut peer, 1);
++        axis(&mut peer, 1, 5);
++        frame(&mut peer);
++        read_frames(&mut queue, &mut receiver, 7);
++        // Actual typed wl_pointer.leave carrying a live protocol surface;
++        // same cancellation helper as the production dispatch.
++        emit(&mut peer, id, 1, &[11, surface.id().protocol_id()]);
++        frame(&mut peer);
++        stop(&mut peer, 1);
++        frame(&mut peer);
++        read_frames(&mut queue, &mut receiver, 9);
++        assert_eq!(receiver.cancellations, 1);
++        assert!(!receiver.finger.cancel());
++        assert!(!receiver.frames[8].ended);
++        // Cutefish's exact source shape: both nonzero and zero axes in one
++        // finger frame, both stop events in the following frame.
++        source(&mut peer, 1);
++        axis(&mut peer, 1, 4);
++        axis(&mut peer, 0, 0);
++        frame(&mut peer);
++        source(&mut peer, 1);
++        stop(&mut peer, 0);
++        stop(&mut peer, 1);
++        frame(&mut peer);
++        read_frames(&mut queue, &mut receiver, 11);
++        assert_eq!(receiver.frames[9].finger_motion, Some(FingerPhase::Started));
++        assert!(receiver.frames[10].ended);
++    }
++}
+--- a/src/linux/wayland/client.rs
++++ b/src/linux/wayland/client.rs
+@@ -367,6 +367,7 @@
+     pub(super) gpu_context: GpuContext,
+     pub(super) compositor_gpu: Option<CompositorGpuHint>,
+     wl_seat: wl_seat::WlSeat, // TODO: Multi seat support
++    seat_global_name: Option<u32>,
+     wl_pointer: Option<wl_pointer::WlPointer>,
+     pinch_gesture: Option<zwp_pointer_gesture_pinch_v1::ZwpPointerGesturePinchV1>,
+     pinch_scale: f32,
+@@ -402,7 +403,7 @@
+     pub(super) capslock: Capslock,
+     pub(crate) axis_source: AxisSource,
+     pub(super) mouse_location: Option<Point<Pixels>>,
+-    continuous_scroll_delta: Option<Point<Pixels>>,
++    finger_scroll: crate::fast::wayland_finger::FingerScroll,
+     discrete_scroll_delta: Option<Point<f32>>,
+     pub(crate) fast_wheel: crate::fast::wayland_wheel::WheelScroll,
+     pub(crate) vertical_modifier: f32,
+@@ -814,10 +815,16 @@
+         let mut state = client.borrow_mut();
+         let closed_window = state.windows.remove(surface_id).unwrap();
+         crate::fast::composition::wayland::forget_input_surfaces(&mut state, &closed_window);
+-        if let Some(window) = state.mouse_focused_window.take()
+-            && !window.ptr_eq(&closed_window)
++        if state
++            .mouse_focused_window
++            .as_ref()
++            .is_some_and(|window| window.ptr_eq(&closed_window))
+         {
+-            state.mouse_focused_window = Some(window);
++            // No live view remains to notify; never carry its gesture onto
++            // the next focus or deliver a cancellation to the destroyed view.
++            let _ = state.take_cancelled_scroll();
++            state.mouse_focused_window = None;
++            state.mouse_location = None;
+         }
+         if let Some(window) = state.keyboard_focused_window.take()
+             && !window.ptr_eq(&closed_window)
+@@ -833,6 +840,46 @@
+ }
+ 
+ impl WaylandClientState {
++    fn take_cancelled_scroll(&mut self) -> Option<(WaylandWindowStatePtr, PlatformInput)> {
++        let cancelled = self.finger_scroll.cancel();
++        self.scroll_event_received = false;
++        self.discrete_scroll_delta = None;
++        let _ = crate::fast::wayland_wheel::frame(&mut self.fast_wheel, None);
++        self.axis_source = AxisSource::Wheel;
++        if !cancelled {
++            return None;
++        }
++        Some((
++            self.mouse_focused_window.clone()?,
++            PlatformInput::Scroll(ScrollEvent {
++                position: self.mouse_location?,
++                delta: ScrollDelta::Pixels(point(px(0.), px(0.))),
++                modifiers: self.modifiers,
++                touch_phase: TouchPhase::Cancelled,
++                source: ScrollSource::Pointer,
++            }),
++        ))
++    }
++
++    fn withdraw_pointer(&mut self) -> Option<(WaylandWindowStatePtr, PlatformInput)> {
++        let cancelled = self.take_cancelled_scroll();
++        if let Some(gesture) = self.pinch_gesture.take() {
++            gesture.destroy();
++        }
++        if let Some(device) = self.cursor_shape_device.take() {
++            device.destroy();
++        }
++        if let Some(pointer) = self.wl_pointer.take() {
++            pointer.release();
++        }
++        self.mouse_focused_window = None;
++        self.mouse_location = None;
++        self.button_pressed = None;
++        self.cursor_hidden_window = None;
++        self.fast_wheel = Default::default();
++        cancelled
++    }
++
+     fn hide_cursor_until_mouse_moves(&mut self) {
+         if self.cursor_hidden_window.is_some() {
+             return;
+@@ -1007,7 +1054,7 @@
+             .context("failed to initialize Wayland registry")?;
+         let qh = event_queue.handle();
+ 
+-        let mut seat: Option<wl_seat::WlSeat> = None;
++        let mut seat: Option<(u32, wl_seat::WlSeat)> = None;
+         #[allow(clippy::mutable_key_type)]
+         let mut in_progress_outputs = FxHashMap::default();
+         #[allow(clippy::mutable_key_type)]
+@@ -1017,11 +1064,14 @@
+             for global in list {
+                 match &global.interface[..] {
+                     "wl_seat" => {
+-                        seat = Some(globals.registry().bind::<wl_seat::WlSeat, _, _>(
++                        seat = Some((
+                             global.name,
+-                            wl_seat_version(global.version)?,
+-                            &qh,
+-                            (),
++                            globals.registry().bind::<wl_seat::WlSeat, _, _>(
++                                global.name,
++                                wl_seat_version(global.version)?,
++                                &qh,
++                                (),
++                            ),
+                         ));
+                     }
+                     "wl_output" => {
+@@ -1046,7 +1096,8 @@
+ 
+         let (frame_ping, frame_ping_source) =
+             calloop::ping::make_ping().context("failed to create Wayland frame ping")?;
+-        let seat = seat.context("Wayland compositor does not provide wl_seat")?;
++        let (seat_global_name, seat) =
++            seat.context("Wayland compositor does not provide wl_seat")?;
+         let foreground_executor = common.borrow().foreground_executor.clone();
+         let background_executor = foreground_executor.background_executor();
+         let globals = Globals::new(
+@@ -1076,6 +1127,7 @@
+             gpu_context,
+             compositor_gpu,
+             wl_seat: seat,
++            seat_global_name: Some(seat_global_name),
+             wl_pointer: None,
+             wl_keyboard: None,
+             pinch_gesture: None,
+@@ -1130,7 +1182,7 @@
+             scroll_event_received: false,
+             axis_source: AxisSource::Wheel,
+             mouse_location: None,
+-            continuous_scroll_delta: None,
++            finger_scroll: Default::default(),
+             discrete_scroll_delta: None,
+             fast_wheel: crate::fast::wayland_wheel::WheelScroll::default(),
+             vertical_modifier: -1.0,
+@@ -1627,14 +1679,17 @@
+                         log::error!("ignoring wl_seat below the required version");
+                         return;
+                     };
+-                    if let Some(wl_pointer) = state.wl_pointer.take() {
+-                        wl_pointer.release();
+-                    }
++                    let cancelled = state.withdraw_pointer();
+                     if let Some(wl_keyboard) = state.wl_keyboard.take() {
+                         wl_keyboard.release();
+                     }
+                     state.wl_seat.release();
+                     state.wl_seat = registry.bind::<wl_seat::WlSeat, _, _>(name, version, qh, ());
++                    state.seat_global_name = Some(name);
++                    drop(state);
++                    if let Some((window, event)) = cancelled {
++                        window.handle_input(event);
++                    }
+                 }
+                 "wl_output" => {
+                     let Ok(version) = wl_output_version(version) else {
+@@ -1652,6 +1707,15 @@
+                 _ => {}
+             },
+             wl_registry::Event::GlobalRemove { name } => {
++                if state.seat_global_name == Some(name) {
++                    state.seat_global_name = None;
++                    let cancelled = state.withdraw_pointer();
++                    drop(state);
++                    if let Some((window, event)) = cancelled {
++                        window.handle_input(event);
++                    }
++                    return;
++                }
+                 let Some(id) = state.output_globals.remove(&name) else {
+                     return;
+                 };
+@@ -1978,6 +2042,9 @@
+         {
+             let client = state.get_client();
+             let mut state = client.borrow_mut();
++            if state.seat_global_name.is_none() || seat.id() != state.wl_seat.id() {
++                return;
++            }
+             if capabilities.contains(wl_seat::Capability::Keyboard) {
+                 let keyboard = seat.get_keyboard(qh, ());
+ 
+@@ -1999,7 +2066,7 @@
+ 
+                 state.wl_keyboard = Some(keyboard);
+             }
+-            if capabilities.contains(wl_seat::Capability::Pointer) {
++            if capabilities.contains(wl_seat::Capability::Pointer) && state.wl_pointer.is_none() {
+                 let pointer = seat.get_pointer(qh, ());
+ 
+                 if let Some(cursor_shape_device) = state.cursor_shape_device.take() {
+@@ -2018,11 +2085,13 @@
+                     },
+                 );
+ 
+-                if let Some(wl_pointer) = &state.wl_pointer {
+-                    wl_pointer.release();
+-                }
+-
+                 state.wl_pointer = Some(pointer);
++            } else if !capabilities.contains(wl_seat::Capability::Pointer) {
++                let cancelled = state.withdraw_pointer();
++                drop(state);
++                if let Some((window, event)) = cancelled {
++                    window.handle_input(event);
++                }
+             }
+         }
+     }
+@@ -2436,6 +2505,13 @@
+     ) {
+         let client = this.get_client();
+         let mut state = client.borrow_mut();
++        if !state
++            .wl_pointer
++            .as_ref()
++            .is_some_and(|current| current.id() == wl_pointer.id())
++        {
++            return;
++        }
+ 
+         match event {
+             wl_pointer::Event::Enter {
+@@ -2445,6 +2521,8 @@
+                 surface_y,
+                 ..
+             } => {
++                let cancelled = state.take_cancelled_scroll();
++                state.mouse_focused_window = None;
+                 let position = point(px(surface_x as f32), px(surface_y as f32));
+                 let position = crate::fast::composition::wayland::pointer_position(
+                     &mut state,
+@@ -2477,6 +2555,9 @@
+                     }
+                     let modifiers = state.modifiers;
+                     drop(state);
++                    if let Some((old_window, event)) = cancelled {
++                        old_window.handle_input(event);
++                    }
+                     window.set_hovered(true);
+                     // No Motion follows Enter unless the pointer keeps moving, so synthesize
+                     // a MouseMove to establish hover at the entry position.
+@@ -2485,9 +2566,15 @@
+                         pressed_button: None,
+                         modifiers,
+                     }));
++                } else {
++                    drop(state);
++                    if let Some((old_window, event)) = cancelled {
++                        old_window.handle_input(event);
++                    }
+                 }
+             }
+             wl_pointer::Event::Leave { .. } => {
++                let cancelled = state.take_cancelled_scroll();
+                 if let Some(focused_window) = state.mouse_focused_window.clone() {
+                     let input = PlatformInput::MouseExited(MouseExitEvent {
+                         position: state.mouse_location.unwrap(),
+@@ -2500,6 +2587,9 @@
+                     state.cursor_hidden_window = None;
+ 
+                     drop(state);
++                    if let Some((old_window, event)) = cancelled {
++                        old_window.handle_input(event);
++                    }
+                     focused_window.handle_input(input);
+                     focused_window.set_hovered(false);
+                 }
+@@ -2657,45 +2747,12 @@
+                 }
+             }
+ 
+-            // Axis Events
+-            wl_pointer::Event::AxisSource {
+-                axis_source: WEnum::Value(axis_source),
+-            } => {
+-                state.axis_source = axis_source;
+-            }
+-            wl_pointer::Event::Axis {
+-                axis: WEnum::Value(axis),
+-                value,
+-                ..
+-            } => {
+-                crate::fast::wayland_wheel::axis(&mut state, axis, value);
+-                if state.axis_source == AxisSource::Wheel {
+-                    return;
+-                }
+-                let axis = if state.modifiers.shift {
+-                    wl_pointer::Axis::HorizontalScroll
+-                } else {
+-                    axis
+-                };
+-                let axis_modifier = match axis {
+-                    wl_pointer::Axis::VerticalScroll => state.vertical_modifier,
+-                    wl_pointer::Axis::HorizontalScroll => state.horizontal_modifier,
+-                    _ => 1.0,
+-                };
+-                state.scroll_event_received = true;
+-                let scroll_delta = state
+-                    .continuous_scroll_delta
+-                    .get_or_insert(point(px(0.0), px(0.0)));
+-                let modifier = 3.0;
+-                match axis {
+-                    wl_pointer::Axis::VerticalScroll => {
+-                        scroll_delta.y += px(value as f32 * modifier * axis_modifier);
+-                    }
+-                    wl_pointer::Axis::HorizontalScroll => {
+-                        scroll_delta.x += px(value as f32 * modifier * axis_modifier);
+-                    }
+-                    _ => unreachable!(),
+-                }
++            // Axis data belongs to the complete wl_pointer.frame, not
++            // whichever source event happened to arrive first.
++            event @ (wl_pointer::Event::AxisSource { .. }
++            | wl_pointer::Event::Axis { .. }
++            | wl_pointer::Event::AxisStop { .. }) => {
++                state.finger_scroll.observe(&event);
+             }
+             wl_pointer::Event::AxisDiscrete {
+                 axis: WEnum::Value(axis),
+@@ -2755,37 +2812,94 @@
+                 }
+             }
+             wl_pointer::Event::Frame => {
+-                if state.scroll_event_received {
+-                    state.scroll_event_received = false;
+-                    let continuous = state.continuous_scroll_delta.take();
+-                    let discrete = state.discrete_scroll_delta.take();
+-                    let discrete =
+-                        crate::fast::wayland_wheel::frame(&mut state.fast_wheel, discrete);
+-                    if let Some(continuous) = continuous {
+-                        if let Some(window) = state.mouse_focused_window.clone() {
+-                            let input = PlatformInput::Scroll(ScrollEvent {
+-                                position: state.mouse_location.unwrap(),
+-                                delta: ScrollDelta::Pixels(continuous),
+-                                modifiers: state.modifiers,
+-                                touch_phase: TouchPhase::Moved,
+-                                source: ScrollSource::Pointer,
+-                            });
+-                            drop(state);
+-                            window.handle_input(input);
+-                        }
+-                    } else if let Some(discrete) = discrete
+-                        && let Some(window) = state.mouse_focused_window.clone()
++                use crate::fast::wayland_finger::FingerPhase;
++                let notches = state.discrete_scroll_delta.is_some();
++                let scroll = state.finger_scroll.finish(notches);
++                state.axis_source = scroll.source;
++                if !state.scroll_event_received
++                    && !scroll.axes
++                    && !scroll.ended
++                    && !scroll.cancelled
++                {
++                    return;
++                }
++                // Preserve the existing wheel/notch recovery and legacy
++                // non-finger continuous scaling. Actual finger motion uses
++                // surface-local raw pixels (in GPUI's inverse sign).
++                if scroll.axes && scroll.source == AxisSource::Wheel {
++                    crate::fast::wayland_wheel::axis(
++                        &mut state,
++                        wl_pointer::Axis::HorizontalScroll,
++                        scroll.raw[0],
++                    );
++                    crate::fast::wayland_wheel::axis(
++                        &mut state,
++                        wl_pointer::Axis::VerticalScroll,
++                        scroll.raw[1],
++                    );
++                }
++                state.scroll_event_received = false;
++                let discrete = state.discrete_scroll_delta.take();
++                let discrete = crate::fast::wayland_wheel::frame(&mut state.fast_wheel, discrete);
++                let (Some(window), Some(position)) =
++                    (state.mouse_focused_window.clone(), state.mouse_location)
++                else {
++                    state.finger_scroll.cancel();
++                    return;
++                };
++                let modifiers = state.modifiers;
++                let zero = ScrollDelta::Pixels(point(px(0.), px(0.)));
++                let mut events = Vec::new();
++                if scroll.cancelled {
++                    events.push((zero, TouchPhase::Cancelled));
++                }
++                if scroll.source == AxisSource::Finger {
++                    if let Some(phase) = scroll.finger_motion {
++                        let delta = point(
++                            px(scroll.raw[0] as f32 * state.horizontal_modifier),
++                            px(scroll.raw[1] as f32 * state.vertical_modifier),
++                        );
++                        let phase = match phase {
++                            FingerPhase::Started => TouchPhase::Started,
++                            FingerPhase::Moved => TouchPhase::Moved,
++                        };
++                        events.push((ScrollDelta::Pixels(delta), phase));
++                    }
++                    if scroll.ended {
++                        events.push((zero, TouchPhase::Ended));
++                    }
++                } else if scroll.axes && scroll.source != AxisSource::Wheel {
++                    let [x, y] = scroll.raw;
++                    let delta = if state.modifiers.shift {
++                        point(px((x + y) as f32 * 3.0 * state.horizontal_modifier), px(0.))
++                    } else {
++                        point(
++                            px(x as f32 * 3.0 * state.horizontal_modifier),
++                            px(y as f32 * 3.0 * state.vertical_modifier),
++                        )
++                    };
++                    events.push((ScrollDelta::Pixels(delta), TouchPhase::Moved));
++                } else if let Some(discrete) = discrete {
++                    events.push((ScrollDelta::Lines(discrete), TouchPhase::Moved));
++                }
++                drop(state);
++                for (delta, touch_phase) in events {
++                    // Input callbacks may destroy or retarget a window.
++                    if !client
++                        .borrow()
++                        .mouse_focused_window
++                        .as_ref()
++                        .is_some_and(|current| current.ptr_eq(&window))
+                     {
+-                        let input = PlatformInput::Scroll(ScrollEvent {
+-                            position: state.mouse_location.unwrap(),
+-                            delta: ScrollDelta::Lines(discrete),
+-                            modifiers: state.modifiers,
+-                            touch_phase: TouchPhase::Moved,
+-                            source: ScrollSource::Pointer,
+-                        });
+-                        drop(state);
+-                        window.handle_input(input);
++                        break;
+                     }
++                    window.handle_input(PlatformInput::Scroll(ScrollEvent {
++                        position,
++                        delta,
++                        modifiers,
++                        touch_phase,
++                        source: ScrollSource::Pointer,
++                    }));
+                 }
+             }
+             _ => {}
+--- a/src/linux/wayland/window.rs
++++ b/src/linux/wayland/window.rs
+@@ -1635,9 +1635,24 @@
+         }
+     }
+ 
+-    pub(crate) fn handle_input(&self, input: PlatformInput) {
++    pub(crate) fn handle_input(&self, mut input: PlatformInput) {
++        // Cleanup of an earlier pointer gesture must survive a newly
++        // blocking popup. A lift while blocked is cancellation, not a
++        // kinetic page turn; no ordinary input passes through the blocker.
+         if self.is_blocked() {
+-            return;
++            match &mut input {
++                PlatformInput::Scroll(event)
++                    if event.source == gpui::ScrollSource::Pointer
++                        && matches!(
++                            event.touch_phase,
++                            gpui::TouchPhase::Ended | gpui::TouchPhase::Cancelled
++                        )
++                        && matches!(event.delta, gpui::ScrollDelta::Pixels(delta) if delta.x == gpui::px(0.) && delta.y == gpui::px(0.)) =>
++                {
++                    event.touch_phase = gpui::TouchPhase::Cancelled;
++                }
++                _ => return,
++            }
+         }
+         let callback = self.callbacks.borrow_mut().input.take();
+         if let Some(mut fun) = callback {

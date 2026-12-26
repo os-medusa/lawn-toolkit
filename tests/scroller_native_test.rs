@@ -139,9 +139,18 @@ fn native_pager_releases_to_a_viewport_page() {
     let mut a = TestApp::new();
     let mut w = fixture(&mut a);
     w.update(|v, _, _| v.scroll.set_paged(true));
-    for _ in 0..3 {
+    for step in 0..3 {
         a.advance_clock(Duration::from_millis(16));
-        finger(&mut w, -12.);
+        send(
+            &mut w,
+            ScrollDelta::Pixels(point(px(0.), px(-12.))),
+            if step == 0 {
+                TouchPhase::Started
+            } else {
+                TouchPhase::Moved
+            },
+            ScrollSource::Pointer,
+        );
     }
     a.advance_clock(Duration::from_millis(4));
     lift(&mut w);
@@ -289,5 +298,182 @@ fn keyboard_press_stops_a_coast_in_its_native_window() {
     a.advance_clock(Duration::from_millis(80));
     next(&mut w);
     assert_eq!(pos(&w), stopped);
+    assert!(!w.read(|v, _| v.scroll.moving()));
+}
+
+// A real consumer of the public common ScrollView API, not a second pager
+// implementation or a test that directly sets model state.
+struct Pager {
+    scroll: ScrollView,
+    pages: usize,
+    visible: bool,
+    origin: Rc<Cell<f32>>,
+}
+impl Render for Pager {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let origin = self.origin.clone();
+        div().size_full().when(self.visible, |el| {
+            el.child(
+                self.scroll.element(
+                    "pager",
+                    div().w(px(200. * self.pages as f32)).h_full().child(
+                        canvas(
+                            move |b, _, _| origin.set(b.origin.x.into()),
+                            |_, _, _, _| (),
+                        )
+                        .size_full(),
+                    ),
+                ),
+            )
+        })
+    }
+}
+fn pager(a: &mut TestApp, pages: usize) -> TestAppWindow<Pager> {
+    a.update(ui::init);
+    let mut w = a.open_window_with_options(
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                point(px(0.), px(0.)),
+                size(px(200.), px(100.)),
+            ))),
+            ..Default::default()
+        },
+        move |_, _| {
+            let mut scroll = ScrollView::new();
+            scroll.set_scroll_directions(true, false);
+            scroll.set_paged(true);
+            scroll.set_horizontal_bar_policy(ui::scroll_view::BarPolicy::AlwaysOff);
+            Pager {
+                scroll,
+                pages,
+                visible: true,
+                origin: Default::default(),
+            }
+        },
+    );
+    w.draw();
+    w
+}
+fn pointer_scroll<V: Render>(w: &mut TestAppWindow<V>, x: f32, y: f32, phase: TouchPhase) {
+    w.simulate_event(ScrollEvent {
+        position: point(px(30.), px(30.)),
+        delta: ScrollDelta::Pixels(point(px(x), px(y))),
+        touch_phase: phase,
+        source: ScrollSource::Pointer,
+        modifiers: Default::default(),
+    });
+    w.draw();
+}
+fn pager_frame(w: &mut TestAppWindow<Pager>) -> usize {
+    let callbacks = w.update(|_, window, cx| window.simulate_next_frame(cx));
+    w.draw();
+    callbacks
+}
+#[test]
+fn native_horizontal_pager_follows_fractional_fingers_then_snaps_and_idles() {
+    let mut a = TestApp::new();
+    let mut w = pager(&mut a, 3);
+    pointer_scroll(&mut w, -3.25, 0., TouchPhase::Started);
+    assert_eq!(w.read(|v, _| v.scroll.page_progress().x), 0.);
+    a.advance_clock(Duration::from_millis(16));
+    pointer_scroll(&mut w, -7.125, 0., TouchPhase::Moved);
+    a.advance_clock(Duration::from_millis(5));
+    pager_frame(&mut w);
+    assert!((w.read(|v, _| v.scroll.page_progress().x) - 10.375 / 200.).abs() < 1e-9);
+    assert!(w.read(|v, _| v.scroll.moving()));
+    let scale = w.update(|_, window, _| window.scale_factor());
+    assert_eq!(
+        w.read(|v, _| v.origin.get()),
+        (-10.375 * scale).round() / scale
+    );
+    a.advance_clock(Duration::from_millis(16));
+    pointer_scroll(&mut w, -110., 2., TouchPhase::Moved);
+    a.advance_clock(Duration::from_millis(100));
+    pager_frame(&mut w);
+    pointer_scroll(&mut w, 0., 0., TouchPhase::Ended);
+    a.advance_clock(Duration::from_millis(600));
+    pager_frame(&mut w);
+    assert_eq!(w.read(|v, _| v.scroll.page_progress().x), 1.);
+    assert!(!w.read(|v, _| v.scroll.moving()));
+    // There can be a final invalidation for the frame that reached its
+    // destination. After draining it there is no periodic motion callback.
+    a.advance_clock(Duration::from_millis(16));
+    pager_frame(&mut w);
+    a.advance_clock(Duration::from_secs(30));
+    assert_eq!(pager_frame(&mut w), 0);
+}
+#[test]
+fn native_cancelled_pointer_is_not_a_flick_and_hidden_pager_drops_old_stream() {
+    let mut a = TestApp::new();
+    let mut w = pager(&mut a, 3);
+    pointer_scroll(&mut w, -12., 0., TouchPhase::Started);
+    a.advance_clock(Duration::from_millis(10));
+    pointer_scroll(&mut w, -12., 0., TouchPhase::Moved);
+    a.advance_clock(Duration::from_millis(5));
+    pager_frame(&mut w);
+    assert!(w.read(|v, _| v.scroll.moving()));
+    pointer_scroll(&mut w, 0., 0., TouchPhase::Cancelled);
+    assert_eq!(w.read(|v, _| v.scroll.page_progress().x), 0.);
+    assert!(!w.read(|v, _| v.scroll.moving()));
+    pointer_scroll(&mut w, -12., 0., TouchPhase::Started);
+    w.update(|v, _, cx| {
+        v.visible = false;
+        cx.notify();
+    });
+    w.draw();
+    a.advance_clock(Duration::from_millis(50));
+    w.update(|v, _, cx| {
+        v.visible = true;
+        cx.notify();
+    });
+    w.draw();
+    assert!(!w.read(|v, _| v.scroll.moving()));
+    assert_eq!(w.read(|v, _| v.scroll.page_progress().x), 0.);
+    pointer_scroll(&mut w, -14., 0., TouchPhase::Started);
+    assert!((w.read(|v, _| v.scroll.page_progress().x) - 14. / 200.).abs() < 1e-9);
+}
+#[test]
+fn native_one_page_pager_reserves_subthreshold_and_rubber_bands() {
+    let mut a = TestApp::new();
+    let mut w = pager(&mut a, 1);
+    pointer_scroll(&mut w, -3., 0., TouchPhase::Started);
+    a.advance_clock(Duration::from_millis(16));
+    pointer_scroll(&mut w, -27., 0., TouchPhase::Moved);
+    a.advance_clock(Duration::from_millis(5));
+    pager_frame(&mut w);
+    let expected = 50. * 30. / 80.;
+    assert!((w.read(|v, _| v.scroll.scroll_position().x) - expected).abs() < 1e-9);
+    assert_eq!(w.read(|v, _| v.scroll.scroll_handle().offset().x), px(0.));
+    pointer_scroll(&mut w, 0., 0., TouchPhase::Ended);
+    a.advance_clock(Duration::from_millis(600));
+    pager_frame(&mut w);
+    assert_eq!(w.read(|v, _| v.scroll.page_progress().x), 0.);
+}
+#[test]
+fn nested_pager_does_not_dual_scroll_its_parent_during_axis_threshold() {
+    let mut a = TestApp::new();
+    let mut w = two(&mut a, true);
+    w.update(|v, _, cx| {
+        v.right.set_paged(true);
+        cx.notify();
+    });
+    w.draw();
+    pointer_scroll(&mut w, -3., -2., TouchPhase::Started);
+    a.advance_clock(Duration::from_millis(16));
+    pointer_scroll(&mut w, -8., -1., TouchPhase::Moved);
+    a.advance_clock(Duration::from_millis(5));
+    w.update(|_, window, cx| window.simulate_next_frame(cx));
+    w.draw();
+    let (outer, inner) = w.read(|v, _| (v.left.scroll_position().y, v.right.scroll_position().x));
+    assert_eq!(outer, 0.);
+    assert!((inner - 11.).abs() < 1e-9, "{inner}");
+}
+
+#[test]
+fn unphased_continuous_input_cannot_strand_a_native_pager() {
+    let mut a = TestApp::new();
+    let mut w = pager(&mut a, 3);
+    pointer_scroll(&mut w, -120., 0., TouchPhase::Moved);
+    assert_eq!(w.read(|v, _| v.scroll.page_progress().x), 0.);
     assert!(!w.read(|v, _| v.scroll.moving()));
 }

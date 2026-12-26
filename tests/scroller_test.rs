@@ -239,3 +239,71 @@ fn pager_reverses_smoothly_after_pulling_past_an_end() {
     frame(&mut s, 1800.);
     assert_eq!(s.position().y, 0.);
 }
+
+#[test]
+fn one_page_pager_can_follow_fingers_and_springs_back_to_zero() {
+    let mut s = Scroller::new(Target {
+        horizontal: Axis::for_pages(300., 1),
+        ..Default::default()
+    });
+    s.set_paged(true);
+    assert!(s.accepts_paging());
+    assert_eq!(s.axes().0.maximum, 0.);
+    assert!(touch(&mut s, 30., 0., 1000.));
+    frame(&mut s, 1000.);
+    let expected = 75. * 30. / 105.;
+    assert!((s.position().x - expected).abs() < 1e-9);
+    assert!((s.page_progress().x - expected / 300.).abs() < 1e-9);
+    lift(&mut s, 1100.);
+    frame(&mut s, 1800.);
+    assert_eq!(s.position(), p(0., 0.));
+    frame(&mut s, 2000.);
+    assert!(!s.frame_requested());
+}
+
+#[test]
+fn cancelled_pointer_stream_does_not_flick_and_next_gesture_is_fresh() {
+    let mut s = scene(0., 0.);
+    s.set_paged(true);
+    s.begin_input();
+    for (i, time) in [1000., 1010., 1020.].into_iter().enumerate() {
+        assert!(touch(&mut s, 15.25, 1., time));
+        frame(&mut s, time);
+        assert!((s.page_progress().x - (i + 1) as f64 * 15.25 / 300.).abs() < 1e-9);
+    }
+    // A real lift would flick to page 1; cancellation settles the nearest
+    // displayed page without ever using that high release velocity.
+    s.cancel_input(true);
+    assert_eq!(s.position(), p(0., 0.));
+    assert!(!s.is_active());
+    assert!(!s.frame_requested());
+    frame(&mut s, 2000.);
+    assert!(!s.frame_requested());
+    s.begin_input();
+    assert!(touch(&mut s, 19.5, 0., 2020.));
+    frame(&mut s, 2020.);
+    assert_eq!(s.position(), p(19.5, 0.));
+}
+
+#[test]
+fn geometry_change_retires_old_page_animation_and_keeps_page_number() {
+    let mut s = Scroller::new(Target {
+        horizontal: Axis::for_pages(300., 4),
+        ..Default::default()
+    });
+    s.set_paged(true);
+    touch(&mut s, 12., 0., 1000.);
+    touch(&mut s, 12., 0., 1010.);
+    lift(&mut s, 1011.);
+    frame(&mut s, 1030.);
+    assert!(s.is_active());
+    s.set_axes(Axis::for_pages(200., 4), Axis::default());
+    assert_eq!(s.position(), p(200., 0.));
+    assert_eq!(s.page_progress(), p(1., 0.));
+    assert!(!s.is_active() && !s.frame_requested());
+    frame(&mut s, 2200.);
+    assert_eq!(s.position(), p(200., 0.));
+    assert!(!s.frame_requested());
+    s.set_axes(Axis::for_pages(200., 1), Axis::default());
+    assert_eq!(s.position(), p(0., 0.));
+}

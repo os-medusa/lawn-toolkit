@@ -11,7 +11,7 @@ use super::{
 use gpui::{
     AnyElement, App, Bounds, Element, ElementId, GlobalElementId, InspectorElementId, LayoutId,
     MouseDownEvent, Pixels, Point, ScrollDelta, ScrollHandle, ScrollSource, Task, Window, WindowId,
-    point, px,
+    point, px, size,
 };
 use std::{
     cell::RefCell,
@@ -22,14 +22,25 @@ type Shared = Rc<RefCell<Motion>>;
 #[derive(Default)]
 struct GestureTargets(std::collections::HashMap<WindowId, std::rc::Weak<RefCell<Motion>>>);
 impl gpui::Global for GestureTargets {}
-fn target(w: &Window, cx: &mut App) -> Option<Shared> {
+enum GestureTarget {
+    Live(Shared),
+    Retired,
+}
+fn target(w: &Window, cx: &mut App) -> Option<GestureTarget> {
     let win = w.window_handle().window_id();
+    // Retain a local tombstone while the old stream could still send Moved.
+    // A hidden/dropped widget must not hand its ongoing stream to a sibling.
+    let windows = cx.windows();
     let t = cx.default_global::<GestureTargets>();
-    t.0.retain(|_, v| {
-        v.upgrade()
-            .is_some_and(|m| m.borrow().present.upgrade().is_some())
-    });
-    t.0.get(&win).and_then(std::rc::Weak::upgrade)
+    t.0.retain(|id, _| *id == win || windows.iter().any(|w| w.window_id() == *id));
+    t.0.get(&win).map(|weak| {
+        weak.upgrade()
+            .filter(|m| {
+                let motion = m.borrow();
+                motion.window == Some(win) && motion.present.upgrade().is_some()
+            })
+            .map_or(GestureTarget::Retired, GestureTarget::Live)
+    })
 }
 fn precise(e: &gpui::ScrollEvent) -> bool {
     e.source == ScrollSource::Pointer && e.delta.precise()
@@ -63,6 +74,9 @@ pub(crate) struct Motion {
     epoch: Option<Instant>,
     window: Option<WindowId>,
     active: Option<bool>,
+    // GPUI stock Wayland has ambiguous Moved events with no native stop.
+    // Only a genuine Started may establish a paged pointer stream.
+    paged_stream: bool,
     timer: Option<(f64, Task<()>)>,
     key_interrupt: Option<gpui::Subscription>,
 }
@@ -75,6 +89,7 @@ impl Motion {
             epoch: None,
             window: None,
             active: None,
+            paged_stream: false,
             timer: None,
             key_interrupt: None,
         }))
@@ -89,18 +104,36 @@ impl Motion {
         let s = h.bounds().size;
         let max = h.max_offset();
         let (w, hg) = (f64::from(s.width), f64::from(s.height));
-        self.model.set_axes(
-            Axis::for_viewport(w, w + f64::from(max.x), dir.0),
-            Axis::for_viewport(hg, hg + f64::from(max.y), dir.1),
-        );
+        let axes = if self.model.paged() {
+            let content = h
+                .bounds_for_item(0)
+                .map_or(size(px(0.), px(0.)), |b| b.size);
+            (
+                Axis::for_paged_viewport(w, content.width.into(), dir.0),
+                Axis::for_paged_viewport(hg, content.height.into(), dir.1),
+            )
+        } else {
+            (
+                Axis::for_viewport(w, w + f64::from(max.x), dir.0),
+                Axis::for_viewport(hg, hg + f64::from(max.y), dir.1),
+            )
+        };
         let off = h.offset();
-        if off != self.last_handle {
+        // GPUI may clamp a handle automatically during resize. That is not a
+        // programmatic jump: preserve the old page number across geometry.
+        let clamped = point(
+            self.last_handle.x.clamp(-max.x, px(0.)),
+            self.last_handle.y.clamp(-max.y, px(0.)),
+        );
+        let geometry_clamped = self.model.paged() && self.model.axes() != axes && clamped == off;
+        if off != self.last_handle && !geometry_clamped {
             self.model.view_moved(PointF {
                 x: -f64::from(off.x),
                 y: -f64::from(off.y),
             });
-            self.last_handle = off
         }
+        self.last_handle = off;
+        self.model.set_axes(axes.0, axes.1);
     }
     pub fn position(&self, h: &ScrollHandle) -> PointF {
         let off = h.offset();
@@ -116,6 +149,24 @@ impl Motion {
     pub fn jump(&mut self, h: &ScrollHandle, p: PointF) {
         self.model.view_moved(p);
         self.apply(h)
+    }
+    pub fn set_paged(&mut self, h: &ScrollHandle, enabled: bool) {
+        if self.model.paged() != enabled {
+            self.paged_stream = false;
+            self.model.set_paged(enabled);
+            self.apply(h);
+        }
+    }
+    pub fn cancel(&mut self, h: &ScrollHandle) {
+        self.model.cancel(true);
+        self.apply(h);
+    }
+    fn retire(&mut self, h: &ScrollHandle) {
+        self.model.cancel_input(true);
+        self.paged_stream = false;
+        self.timer = None;
+        self.key_interrupt = None;
+        self.apply(h);
     }
     fn apply(&mut self, h: &ScrollHandle) {
         let v = self.model.position();
@@ -164,32 +215,58 @@ impl Motion {
             },
         );
         let now = self.now(cx);
-        let consumed =
-            if e.source == ScrollSource::Touch || matches!(e.delta, ScrollDelta::Pages(_)) {
-                // GPUI already synthesizes every touchscreen momentum delta. Applying a
-                // second flick to those events would double the distance travelled.
-                if matches!(e.delta, ScrollDelta::Pages(_)) && self.model.paged() {
-                    return false;
-                }
-                let p = self.model.position();
-                let m = h.max_offset();
-                let to = PointF {
-                    x: if dir.0 {
-                        (p.x + ev.delta_x).clamp(0., f64::from(m.x))
-                    } else {
-                        p.x
-                    },
-                    y: if dir.1 {
-                        (p.y + ev.delta_y).clamp(0., f64::from(m.y))
-                    } else {
-                        p.y
-                    },
-                };
-                self.model.view_moved(to);
-                to != p
-            } else {
-                self.model.handle_scroll(&ev, now, now)
+        let pointer = precise(e);
+        let paged = pointer && self.model.accepts_paging();
+        if pointer && self.model.paged() {
+            if e.touch_phase == gpui::TouchPhase::Started {
+                self.paged_stream = paged;
+            } else if !self.paged_stream {
+                // Stock Wayland/X11 and non-finger continuous input have no
+                // authoritative release; never strand a pager off-grid.
+                return false;
+            }
+            if matches!(
+                e.touch_phase,
+                gpui::TouchPhase::Ended | gpui::TouchPhase::Cancelled
+            ) {
+                self.paged_stream = false;
+            }
+        }
+        let consumed = if pointer && e.touch_phase == gpui::TouchPhase::Cancelled {
+            let was = self.model.is_active() || paged;
+            self.retire(h);
+            was
+        } else if e.source == ScrollSource::Touch || matches!(e.delta, ScrollDelta::Pages(_)) {
+            // GPUI already synthesizes every touchscreen momentum delta. Applying a
+            // second flick to those events would double the distance travelled.
+            // No distinct touchscreen finger-release/momentum phase in
+            // GPUI's synthesized stream: leave paged touchscreen handling
+            // to the caller rather than moving a pager off-grid forever.
+            if self.model.paged() {
+                return false;
+            }
+            let p = self.model.position();
+            let m = h.max_offset();
+            let to = PointF {
+                x: if dir.0 {
+                    (p.x + ev.delta_x).clamp(0., f64::from(m.x))
+                } else {
+                    p.x
+                },
+                y: if dir.1 {
+                    (p.y + ev.delta_y).clamp(0., f64::from(m.y))
+                } else {
+                    p.y
+                },
             };
+            self.model.view_moved(to);
+            to != p
+        } else {
+            if pointer && e.touch_phase == gpui::TouchPhase::Started {
+                self.model.begin_input();
+            }
+            self.model.handle_scroll(&ev, now, now) || paged
+        };
         self.apply(h);
         // Wheel expiry is scheduled in prepaint, where GPUI exposes the owning view.
         if consumed || self.model.frame_requested() {
@@ -334,12 +411,22 @@ impl Element for ElasticContent {
         let win = w.window_handle().window_id();
         let active = w.is_window_active();
         let now = m.now(cx);
-        if m.window.is_some_and(|i| i != win) {
-            m.model.cancel(true);
-            m.timer = None;
-        }
-        if m.active == Some(true) && !active {
-            m.model.interrupt(Interruption::Deactivated, now)
+        if m.window.is_some_and(|i| i != win)
+            || (m.window.is_some() && m.present.upgrade().is_none())
+            || (m.active == Some(true) && !active)
+        {
+            m.retire(&self.handle);
+            // Only remove this viewport's own local stream. A sibling may
+            // already have received a newer native Started event.
+            let targets = cx.default_global::<GestureTargets>();
+            for owner in targets.0.values_mut() {
+                if owner
+                    .upgrade()
+                    .is_some_and(|owner| Rc::ptr_eq(&owner, &self.motion))
+                {
+                    *owner = std::rc::Weak::new();
+                }
+            }
         }
         m.window = Some(win);
         m.active = Some(active);
@@ -422,8 +509,28 @@ impl Element for ElasticContent {
             if !phase.capture() || !precise(e) {
                 return;
             }
-            if let Some(owned) = target(w, cx) {
-                if Rc::ptr_eq(&mc, &owned) {
+            let target = target(w, cx);
+            if e.touch_phase == gpui::TouchPhase::Started {
+                let remove = match target {
+                    Some(GestureTarget::Live(owned)) if Rc::ptr_eq(&mc, &owned) => {
+                        owned.borrow_mut().retire(&hc);
+                        w.refresh();
+                        true
+                    }
+                    Some(GestureTarget::Retired) => true,
+                    _ => false,
+                };
+                if remove {
+                    cx.default_global::<GestureTargets>()
+                        .0
+                        .remove(&w.window_handle().window_id());
+                }
+                return;
+            }
+            if let Some(target) = target {
+                let owns = matches!(&target, GestureTarget::Retired)
+                    || matches!(&target, GestureTarget::Live(owned) if Rc::ptr_eq(&mc, owned));
+                if owns {
                     if matches!(
                         e.touch_phase,
                         gpui::TouchPhase::Ended | gpui::TouchPhase::Cancelled
@@ -432,7 +539,9 @@ impl Element for ElasticContent {
                             .0
                             .remove(&w.window_handle().window_id());
                     }
-                    owned.borrow_mut().scroll(e, &hc, dir, w, cx);
+                    if let GestureTarget::Live(owned) = target {
+                        owned.borrow_mut().scroll(e, &hc, dir, w, cx);
+                    }
                     cx.stop_propagation();
                 }
             } else if !matches!(

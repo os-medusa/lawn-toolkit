@@ -52,6 +52,17 @@ impl Axis {
             enabled: enabled && content > viewport,
         }
     }
+    /// Like the original paged target, a single nonempty page can rubber-band
+    /// at both ends even though its bounded scroll range is zero.
+    pub fn for_paged_viewport(viewport: f64, content: f64, enabled: bool) -> Self {
+        let mut axis = Self::for_viewport(viewport, content, enabled);
+        axis.enabled = enabled && viewport > 0. && content >= viewport;
+        axis
+    }
+    /// Viewport-sized pages, including the original single-page elastic case.
+    pub fn for_pages(viewport: f64, pages: usize) -> Self {
+        Self::for_paged_viewport(viewport, viewport * pages as f64, pages != 0)
+    }
 }
 #[derive(Clone, Copy, Default, Debug)]
 pub struct Target {
@@ -152,7 +163,41 @@ impl Scroller {
             attached: true,
         }
     }
+    pub fn axes(&self) -> (Axis, Axis) {
+        (self.target.horizontal, self.target.vertical)
+    }
     pub fn set_axes(&mut self, horizontal: Axis, vertical: Axis) {
+        let (old_x, old_y) = self.axes();
+        if (old_x, old_y) == (horizontal, vertical) {
+            return;
+        }
+        if self.paged {
+            // An outstanding snap targets the OLD viewport and extent. Finish
+            // it before replacing geometry, then keep its page number across
+            // a resize. Never render an obsolete out-of-range animation.
+            let was_active = self.is_active();
+            self.cancel(true);
+            self.frame_requested = false;
+            self.wheel_until = None;
+            let position = self.position();
+            let resize = |pos: f64, old: Axis, new: Axis| {
+                if !new.enabled {
+                    return new.bound(pos);
+                }
+                if old.enabled
+                    && old.viewport > 0.
+                    && (old.viewport != new.viewport || old.minimum != new.minimum || was_active)
+                {
+                    let index = ((pos - old.minimum) / old.viewport).round();
+                    return new.bound(new.minimum + index * new.viewport);
+                }
+                new.bound(pos)
+            };
+            self.target.position = p(
+                resize(position.x, old_x, horizontal),
+                resize(position.y, old_y, vertical),
+            );
+        }
         self.target.horizontal = horizontal;
         self.target.vertical = vertical;
     }
@@ -160,10 +205,35 @@ impl Scroller {
         self.elastic = enabled
     }
     pub fn set_paged(&mut self, enabled: bool) {
-        self.paged = enabled
+        if self.paged != enabled {
+            self.cancel(true);
+            self.frame_requested = false;
+            self.wheel_until = None;
+            self.paged = enabled;
+        }
     }
     pub fn paged(&self) -> bool {
         self.paged
+    }
+    /// A pager reserves a precise gesture while deciding its axis. A
+    /// sub-threshold sample must not also move an enclosing ordinary scroller.
+    pub fn accepts_paging(&self) -> bool {
+        self.paged && (self.target.horizontal.enabled || self.target.vertical.enabled)
+    }
+    /// Fractional viewport progress, including elastic overshoot.
+    pub fn page_progress(&self) -> PointF {
+        let t = self.target;
+        let progress = |pos: f64, axis: Axis| {
+            if axis.enabled && axis.viewport > 0. {
+                (pos - axis.minimum) / axis.viewport
+            } else {
+                0.
+            }
+        };
+        p(
+            progress(t.position.x, t.horizontal),
+            progress(t.position.y, t.vertical),
+        )
     }
     /// Without a window upstream samples immediately instead of awaiting a frame.
     pub fn set_attached(&mut self, attached: bool) {
@@ -234,6 +304,27 @@ impl Scroller {
             )
         }
     }
+    /// Terminal cancellation (seat/pointer/window loss, hidden content, or
+    /// an explicitly cancelled platform stream). Unlike an ordinary input
+    /// interruption, the old stream will never send a matching stop.
+    /// A cancellation never estimates a flick or starts new motion.
+    pub fn cancel_input(&mut self, restore: bool) {
+        self.cancel(restore);
+        self.input_gesture = false;
+        self.cancelled = false;
+        self.wheel_until = None;
+        self.frame_requested = false;
+    }
+    /// A platform with an explicit gesture-start event can recover from a
+    /// stale input stream. A valid running page snap is not interrupted until
+    /// real movement catches it, just as in the original Scroller.
+    pub fn begin_input(&mut self) {
+        if self.input_gesture && self.gesture {
+            self.cancel_input(true);
+        }
+        self.input_gesture = false;
+        self.cancelled = false;
+    }
     fn settle(&mut self, now: f64) {
         if self.paged && self.coasting {
             return;
@@ -253,7 +344,8 @@ impl Scroller {
     }
     pub fn interrupt(&mut self, i: Interruption, now: f64) {
         match i {
-            Interruption::Input | Interruption::Deactivated => self.cancel(true),
+            Interruption::Input => self.cancel(true),
+            Interruption::Deactivated => self.cancel_input(true),
             Interruption::FingersDown => self.stop_coast(now),
             Interruption::ScrollBegan if self.is_active() => self.settle(now),
             _ => (),

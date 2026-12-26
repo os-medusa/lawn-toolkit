@@ -73,6 +73,7 @@ mod native {
         vertical_bar_top: f64,
         vertical_bar_bottom: f64,
         vertical_policy: BarPolicy,
+        horizontal_policy: BarPolicy,
     }
     impl Default for ScrollView {
         fn default() -> Self {
@@ -94,6 +95,7 @@ mod native {
                 vertical_bar_top: ScrollBar::INSET,
                 vertical_bar_bottom: ScrollBar::INSET,
                 vertical_policy: BarPolicy::AsNeeded,
+                horizontal_policy: BarPolicy::AsNeeded,
             }
         }
         /// A clone shares GPUI's actual scroll state (offsets have negative sign).
@@ -103,8 +105,38 @@ mod native {
         pub fn set_elastic(&self, elastic: bool) {
             self.motion.borrow_mut().model.set_elastic(elastic);
         }
+        /// Precise pointer gestures settle on viewport-sized pages. The
+        /// viewport owns that gesture from its first sample (including the
+        /// 6 px direction threshold); discrete wheels remain caller-owned.
+        /// Use equally sized pages and disable the unwanted scroll axis.
         pub fn set_paged(&self, paged: bool) {
-            self.motion.borrow_mut().model.set_paged(paged);
+            self.motion.borrow_mut().set_paged(&self.handle, paged);
+        }
+        pub fn paged(&self) -> bool {
+            self.motion.borrow().model.paged()
+        }
+        /// Fractional page progress in positive content coordinates, including
+        /// elastic overshoot. Read after layout. GPUI rounds only the painted
+        /// displacement to device pixels, not this logical value.
+        pub fn page_progress(&self) -> PointF {
+            let size = self.handle.bounds().size;
+            let position = self.scroll_position();
+            let progress = |value: f64, extent: Pixels, enabled: bool| {
+                if enabled && extent > px(0.) {
+                    value / f64::from(extent)
+                } else {
+                    0.
+                }
+            };
+            PointF {
+                x: progress(position.x, size.width, self.horizontal),
+                y: progress(position.y, size.height, self.vertical),
+            }
+        }
+        /// Interrupt as if the user clicked or typed, settling the current
+        /// page target without starting inertia. Refresh/notify after calling.
+        pub fn cancel_scroll(&self) {
+            self.motion.borrow_mut().cancel(&self.handle);
         }
         pub fn moving(&self) -> bool {
             let m = self.motion.borrow();
@@ -130,6 +162,13 @@ mod native {
         pub fn set_vertical_bar_policy(&mut self, policy: BarPolicy) {
             self.vertical_policy = policy;
             self.vertical_bar
+                .borrow_mut()
+                .bar
+                .set_always_shown(policy == BarPolicy::AlwaysOn);
+        }
+        pub fn set_horizontal_bar_policy(&mut self, policy: BarPolicy) {
+            self.horizontal_policy = policy;
+            self.horizontal_bar
                 .borrow_mut()
                 .bar
                 .set_always_shown(policy == BarPolicy::AlwaysOn);
@@ -243,7 +282,7 @@ mod native {
                         self.bars_below,
                     ));
                 }
-                if self.horizontal {
+                if self.horizontal && self.horizontal_policy != BarPolicy::AlwaysOff {
                     outer = outer.child(overlay(
                         &self.handle,
                         &self.horizontal_bar,

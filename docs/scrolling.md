@@ -25,8 +25,9 @@ test window.
 
 The native viewport now feeds pointer wheel and precise touchpad input into the
 Rust port of `ui/scroller.cpp` rather than using GPUI's wheel policy as well.
-A consumed gesture stays with its first viewport; an unsupported axis bubbles
-to its parent. The original 5 ms resampling delay, bounded prediction,
+An ordinary consumed gesture stays with its first viewport; an unsupported
+axis bubbles to its parent. A paged viewport reserves the precise stream from
+its first sample so the direction threshold does not also move its parent. The original 5 ms resampling delay, bounded prediction,
 least-squares flick velocity, exponential coast, split edge-crossing and spring,
 elastic resistance, paging threshold, page-snap timing and interruption rules
 are preserved. `set_elastic(false)` disables overshoot; `set_paged(true)`
@@ -47,10 +48,11 @@ The standalone `ui::scroller::Scroller` accepts explicit monotonic millisecond
 times; `EventClock` converts raw compositor timestamps if a caller has them.
 GPUI pointer scroll events have no public hardware timestamp: the adapter uses
 GPUI's monotonic delivery time. GPUI synthesizes touchscreen pan and momentum
-as the same event source and does not mark momentum separately; those deltas
-are applied exactly once, without adding a Cutefish flick. Touchscreen
-momentum, paged touch and gesture recognition are not claimed to match the
-original. There is no process-global input injection, replacement renderer,
+as the same event source and does not mark momentum separately; ordinary
+ScrollView applies those deltas exactly once, without adding a Cutefish flick.
+A paged ScrollView leaves these touchscreen events to the caller rather than
+moving off-grid with no reliable release phase. Touchscreen paging and gesture
+recognition are not claimed to match the original. There is no process-global input injection, replacement renderer,
 or per-row hover suppression; `Scroller::defer_hover()` exposes the original
 condition, not a second GPUI hit tester. The framework signal API is not
 reproduced by this value-style widget.
@@ -58,3 +60,113 @@ reproduced by this value-style widget.
 Run `cargo test --locked --no-default-features --test model_suite scroller_test::` for
 reference motion, and `cargo test --locked --features gpui-test-support --test
 gpui_suite scroller_native_test::` for real viewport input.
+
+## Reusable paged viewport
+
+The same Scroller used by menus and ordinary ScrollView provides pager
+mechanics. Keep the widget in the view, size each page to the **actual viewport**
+(width for a horizontal pager), and contain the complete page strip inside
+a sized parent. For example, at a fixed 320 × 240 logical-pixel viewport:
+
+```rust
+use lawn_toolkit::ui::scroll_view::{BarPolicy, ScrollView};
+use gpui::{div, px, prelude::*};
+
+// Initialize once.
+let mut pager = ScrollView::new();
+pager.set_scroll_directions(true, false);
+pager.set_paged(true);
+pager.set_horizontal_bar_policy(BarPolicy::AlwaysOff);
+
+// In the owning view's render method (keep the same pager across renders).
+let page = |text| div().flex_none().w(px(320.)).h_full().child(text);
+let strip = div().flex().flex_row().w(px(960.)).h_full()
+    .child(page("First")).child(page("Second")).child(page("Third"));
+let view = div().w(px(320.)).h(px(240.)).child(pager.element("pages", strip));
+```
+
+`page_progress()` returns logical fractional page coordinates, including
+elastic overpull; the raw ScrollHandle remains bounded. Use the progress
+for your own page indicator. `moving()` remains true from actual movement
+until the current gesture and snap finish. `cancel_scroll()` interrupts
+like user keyboard/button input, restoring the current target without new
+inertia; notify/refresh the owning view after calling it. The widget does
+not choose discrete-wheel page navigation, page content, selection,
+indicator styling, or application actions. They belong to the consumer.
+
+A single nonempty page supports elastic feedback at both ends, like the
+original Cutefish target. Changing page geometry retires the old animation
+and preserves its page number within the new bounds. Terminal cancellation
+(e.g. native pointer departure or disappearing window) settles without
+estimating a release velocity. Resting fingers do not trigger a timer-based
+release. There is no periodic frame request when settled.
+
+Custom native views that do their own retained layout may use the existing
+`ui::scroller::Scroller`, `Axis::for_pages`, `page_progress()`, and
+`cancel_input(true)` without introducing a second physics model.
+
+## Linux Wayland pointer phases (GPUI Fast 0.1.24)
+
+Stock GPUI Fast Linux 0.1.24's Wayland pointer handler multiplies continuous
+axis values by three, sends only `ScrollEvent { touch_phase: Moved, ... }`
+and ignores `wl_pointer.axis_stop`. Without an actual stop, a precision
+gesture cannot reliably release into the pager's snap. Unit tests that
+construct an Ended event do not establish that the stock Wayland backend can
+deliver one. We do **not** infer finger release from inactivity.
+
+A narrow, version-pinned [compatibility patch](../patches/gpui-fast-linux-0.1.24-wayland-scroll.patch)
+restores precise Finger deltas and the native lifecycle at wl_pointer.frame,
+including final per-axis stops and cancellation on focus/seat/pointer loss.
+It uses the current application's existing Wayland connection, no extra
+seat or global gesture grab. Physical finger deltas in this patched backend
+are the logical Wayland amounts (not the previous 3× amplification); discrete
+wheel handling is unchanged. The patch retains the official Apache-2.0
+license, Zed Industries and Longbridge notices (see
+[licenses/gpui-fast.txt](../licenses/gpui-fast.txt)).
+
+Prepare the exact official 0.1.24 crate archive without altering Cargo's
+cache or silently replacing an existing consumer patch:
+
+```sh
+# From the application's Cargo workspace root.
+bash /path/to/lawn-toolkit/scripts/prepare-gpui-paged-scroll.sh "$PWD/deps/gpui-fast-linux"
+```
+
+Then in **that workspace root** (not a transitive dependency) add:
+```toml
+[patch.crates-io]
+gpui-fast-linux = { path = "deps/gpui-fast-linux" }
+```
+
+Update its lockfile deliberately and verify the resolved source with
+`cargo tree -i gpui-fast-linux`. If it already has a GPUI Linux patch
+(e.g. native menu/task protocol extensions), integrate and test the small
+pointer change into that same exact source instead of replacing those
+changes. A Cargo patch in a dependency's own manifest would not affect the
+application's dependency resolution; Toolkit deliberately does not add one.
+A native pager accepts `Started` before `Moved`; unphased continuous
+pointer input is left to the caller rather than stranding the pager off-grid.
+Consumers that do not apply the compatibility patch still compile against
+stock GPUI, but on its Wayland backend they cannot use actual two-finger
+paging. Other platforms must provide equivalent real phases.
+
+The source tests cover separate layers: the Scroller model and the GPUI
+TestApp consumer below, and the compatibility patch's real anonymous
+Wayland protocol socket regression in its crate. The socket fixture exercises
+actual generated pointer event dispatch, not hardware/libinput or a live
+desktop session.
+
+```sh
+cargo test --locked --no-default-features --test model_suite scroller_test::
+cargo test --locked --features gpui-test-support --test gpui_suite scroller_native_test:: -- --test-threads=1
+# Run from Toolkit checkout after preparing its default deps directory;
+# keep build artifacts out of the prepared source tree.
+CARGO_TARGET_DIR="$PWD/target/gpui-wayland-scroll" cargo test --locked \
+    --manifest-path deps/gpui-fast-linux/Cargo.toml --no-default-features \
+    --features wayland wire_finger_diagonal_axis_stop_source_order_and_cancel
+```
+
+No external GPUI repository, compositor, or application is changed by this work.
+
+Reference: [Cutefish Toolkit Scroller 75e3245](https://github.com/os-medusa/cutefish-toolkit/blob/75e3245d3ebb3785a9f7035fa3c63ce6a3c7b6b9/src/ui/scroller.cpp)
+and [Cutefish Launchpad target b9331fe](https://github.com/os-medusa/cutefish-compositor/blob/b9331feaf41b332672d4f0d4302056552a5a8323/src/shell/launchpad/launchpad_view.cpp#L912-L940).
