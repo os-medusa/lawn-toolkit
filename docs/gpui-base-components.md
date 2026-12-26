@@ -35,7 +35,7 @@ notice, native Wayland adapter and shared popup placement details.
 | PaginationBar | Base model/calculation/guards, navigation role and new Base buttons; application owns the current page. |
 | NavigationStack | Base retained view history and immediate mounting; Lawn guards focus transfer and restores only a live current-page target. |
 | Split view | Base ResizableState, layout and drag; Lawn paint-only divider. Separate from original SidebarDivider. |
-| UserAvatar | Ready existing RasterImage or caller fallback using Base avatar slots; no implicit loading. |
+| UserAvatar / account_badge | Ready image or caller fallback for UserAvatar; the small decorative Panel badge uses the same Base avatar slots with the existing local path loader and persistent color backing. |
 | TooltipContent | Shared named native GPUI tooltip view; Base 1.1.0 lacks public accessible name on Tooltip. Keep native host timing and ownership. |
 
 New APIs explicitly document their own keyboard contracts; for example,

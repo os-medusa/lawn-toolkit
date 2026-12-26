@@ -16,7 +16,7 @@ adopted components. No additional runtime or gpui-component is required.
 | Pagination | PaginationBar qualified, caller owns page selection. |
 | NavStack | Immediate retained NavigationStack qualified; animated mode blocked by outgoing keyboard focus in a native test. |
 | Resizable | SplitView qualified separately from legacy SidebarDivider. |
-| Avatar | UserAvatar qualified, ready image or fallback only. |
+| Avatar | UserAvatar qualified for ready images; account_badge preserves the Panel's existing local file asset loader and color backing. |
 | Tooltip | Shared native TooltipContent qualified; Base 1.1.0 tooltip has no public accessible-name setter. |
 | Plot, scale, shape, PlotMotion | Sparkline uses fixed f64 scale and linear path; heavier charts, hover and cached tessellation only when a product needs them. |
 | Button, Checkbox, Radio, RadioGroup, Switch, Toggle, ToggleGroup, Tabs, Link | Existing controls have different input/activation/focus semantics. Keep the original owners; new controls may use a documented Base behavior individually. |
@@ -92,6 +92,20 @@ keyboard lead to the selected visible TreeItem using GPUI's
 `aria_active_descendant` pattern. Expose an accessible name on the root.
 Then rerun keyboard/identity/a11y tests, including collapse, virtualization,
 multiple selection and reordered inputs, before wiring to real file actions.
+
+## Numeric step helper probe
+
+The public `step_value` helper can be called without initializing the
+editor. A focused test verified decimal stepping (0.1 + 0.2 -> 0.3),
+clamping and no request past a bound. It also reproduced cases requiring
+a stricter caller contract: scientific notation `1e-7 + 1` returned
+`"1"`, a decimal-comma input `"9,5"` was treated as unparsable and
+incremented from zero to `"0.5"`, and an unbounded finite overflow
+returned `"inf"`. NaN yielded no movement. Before reuse, require
+canonical decimal text, a positive finite step, ordered finite bounds
+and verified finite in-range output. Normalize locale at the actual
+editor boundary; do not treat an invalid draft as zero. No replacement
+of the Lawn editor or slider was made.
 
 ## Next gates
 

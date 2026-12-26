@@ -56,7 +56,7 @@ where the public behavior matches.
 | ui/sparkline | Passive bounded telemetry line using gpui-base scales and shapes; see [sparklines](docs/sparkline.md) |
 | ui/split_view | Styled gpui-base resizable multi-pane layout, separate from existing SidebarDivider |
 | ui/tooltip | Shared named tooltip content in the Dock style, without a second host |
-| ui/user_avatar | Passive named account image with gpui-base ready-image/fallback slots |
+| ui/user_avatar | Passive named account image and decorative account badge with gpui-base image/fallback slots |
 
 See [the gpui-base component integration guide](docs/gpui-base-components.md)
 for the compatibility decisions and how to avoid multiple state owners.

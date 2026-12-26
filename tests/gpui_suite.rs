@@ -93,3 +93,6 @@ mod gpui_color_palette_test;
 
 #[path = "gpui_sparkline_test.rs"]
 mod gpui_sparkline_test;
+
+#[path = "gpui_account_badge_test.rs"]
+mod gpui_account_badge_test;

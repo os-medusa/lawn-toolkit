@@ -102,3 +102,28 @@ impl RenderOnce for UserAvatar {
             .child(avatar)
     }
 }
+
+/// The existing panel's tiny, decorative account picture. The caller owns
+/// the click target and its accessible label. A local file uses the same GPUI
+/// asset loader as the existing panel; the identity color remains behind the
+/// photo while loading, for transparent pixels, and if decoding fails.
+pub fn account_badge(
+    diameter: gpui::Pixels,
+    color: super::geometry::Color,
+    local_image: Option<std::path::PathBuf>,
+) -> impl IntoElement {
+    let badge = Avatar::new()
+        .size(diameter)
+        .rounded_full()
+        .overflow_hidden()
+        .bg(Rgba::from(color));
+    if let Some(path) = local_image {
+        badge.image(
+            AvatarImage::new(path)
+                .size_full()
+                .object_fit(ObjectFit::Cover),
+        )
+    } else {
+        badge
+    }
+}
