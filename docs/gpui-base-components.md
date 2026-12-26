@@ -29,6 +29,7 @@ notice, native Wayland adapter and shared popup placement details.
 | Popup/Menu/DropDownPopup | Low-level Base positioner/layer where appropriate, retained native Lawn controller and actual Wayland transport. |
 | ProgressBar | Base Progress accessibility, percentage at the semantic boundary only. Lawn f64 value, exact canvas, minimum fill, motion and BusyIndicator retained. |
 | ColorPalette | Base ColorSwatch semantic activation, native group arrow policy and one exact Lawn Color selection. |
+| Sparkline | Base f64 numeric scale and linear plotting shape; caller data and domain, gaps kept, no timer or state owner. |
 | DataTable | Base semantic table/rows/headers/cells; read-only caller data, Lawn Label/color/style; no independent sorting or scroll model. |
 | DisclosureSection | Base Accordion trigger and mounting, one controlled state; named section and focus restored before content unmount. |
 | PaginationBar | Base model/calculation/guards, navigation role and new Base buttons; application owns the current page. |

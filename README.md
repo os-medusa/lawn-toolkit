@@ -53,6 +53,7 @@ where the public behavior matches.
 | ui/disclosure_section | Expandable settings section with gpui-base Accordion activation/mounting and Lawn focus restoration; see [disclosure sections](docs/disclosure-section.md) |
 | ui/pagination_bar | Controlled page navigation using gpui-base PaginationState and native actions; see [pagination](docs/pagination-bar.md) |
 | ui/navigation_stack | Immediate retained browser-style history on gpui-base NavStack, with guarded focus transfer |
+| ui/sparkline | Passive bounded telemetry line using gpui-base scales and shapes; see [sparklines](docs/sparkline.md) |
 | ui/split_view | Styled gpui-base resizable multi-pane layout, separate from existing SidebarDivider |
 | ui/tooltip | Shared named tooltip content in the Dock style, without a second host |
 | ui/user_avatar | Passive named account image with gpui-base ready-image/fallback slots |

@@ -28,6 +28,8 @@ pub mod scroll_view;
 pub mod search_field;
 pub mod segmented_control;
 pub mod slider;
+#[cfg(feature = "gpui-fast")]
+pub mod sparkline;
 pub mod switch;
 pub mod text_field;
 #[cfg(feature = "gpui-fast")]

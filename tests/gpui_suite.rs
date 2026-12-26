@@ -90,3 +90,6 @@ mod gpui_navigation_stack_test;
 
 #[path = "gpui_color_palette_test.rs"]
 mod gpui_color_palette_test;
+
+#[path = "gpui_sparkline_test.rs"]
+mod gpui_sparkline_test;
