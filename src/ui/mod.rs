@@ -18,6 +18,8 @@ pub mod disclosure_section;
 pub mod check_box;
 pub mod editable_text;
 pub mod label;
+#[cfg(feature = "gpui-fast")]
+pub mod pagination_bar;
 pub mod progress_bar;
 pub mod scroll_bar;
 pub mod scroll_view;

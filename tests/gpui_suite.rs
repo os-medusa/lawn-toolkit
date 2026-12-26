@@ -72,3 +72,6 @@ mod gpui_data_table_test;
 
 #[path = "gpui_disclosure_section_test.rs"]
 mod gpui_disclosure_section_test;
+
+#[path = "gpui_pagination_bar_test.rs"]
+mod gpui_pagination_bar_test;
