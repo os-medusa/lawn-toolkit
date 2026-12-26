@@ -48,6 +48,7 @@ where the public behavior matches.
 
 | Module | Purpose |
 | --- | --- |
+| ui/color_palette | Accessible color radio palette on gpui-base ColorSwatch, with exact Lawn colors and transparency preview |
 | ui/data_table | Lawn-styled read-only tables for small data sets; gpui-base table semantics, no separate data model; see [data tables](docs/data-table.md) |
 | ui/disclosure_section | Expandable settings section with gpui-base Accordion activation/mounting and Lawn focus restoration; see [disclosure sections](docs/disclosure-section.md) |
 | ui/pagination_bar | Controlled page navigation using gpui-base PaginationState and native actions; see [pagination](docs/pagination-bar.md) |

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 pub mod color_id;
+#[cfg(feature = "gpui-fast")]
+pub mod color_palette;
 pub mod color_mixer;
 pub mod color_provider;
 pub mod geometry;
