@@ -81,3 +81,6 @@ projection for existing passive controls.
 
 This matrix is tied to the pinned Base release and Fast backend.
 Revisit the relevant contract tests before changing either version.
+
+See [the full Base component inventory](gpui-base-inventory.md) for the
+remaining families, source-level boundaries, and next integration gates.

@@ -1,0 +1,76 @@
+# GPUI Base inventory and integration roadmap (1.1.0 / Fast 0.1.24)
+
+This is a compatibility inventory, not a claim that every upstream primitive
+can be enabled. It covers the public component families exported by
+`gpui-base` 1.1.0, including its plotting and behavior modules. The
+[qualification guide](gpui-base-components.md) records the actual tests for
+adopted components. No additional runtime or gpui-component is required.
+
+| Upstream family | Lawn integration status and next condition |
+| --- | --- |
+| Popup, Positioner, deferred layers / beyond_window, FocusTrap, Popover | Qualified positioning/layer subset and native host adapter; keep Wayland ownership. Do not turn native windows into overlays. |
+| Progress | Existing ProgressBar semantic wrapper; original animation and paint retained. |
+| Accordion, Collapsible | DisclosureSection already provides controlled expansion, focus restoration and mounting. No second owner needed; evaluate Collapsible only for a distinct use case. |
+| ColorSwatch, ColorPicker, HslaSliders | ColorPalette uses the standalone swatch. The full picker installs its own popup/input policy; native presentation, exact color and accessibility need separate qualification. |
+| Table | Read-only DataTable semantics adopted. For editable/sortable/virtualized data tables, qualify a distinct caller model first. |
+| Pagination | PaginationBar qualified, caller owns page selection. |
+| NavStack | Immediate retained NavigationStack qualified; animated mode blocked by outgoing keyboard focus in a native test. |
+| Resizable | SplitView qualified separately from legacy SidebarDivider. |
+| Avatar | UserAvatar qualified, ready image or fallback only. |
+| Tooltip | Shared native TooltipContent qualified; Base 1.1.0 tooltip has no public accessible-name setter. |
+| Plot, scale, shape, PlotMotion | Sparkline uses fixed f64 scale and linear path; heavier charts, hover and cached tessellation only when a product needs them. |
+| Button, Checkbox, Radio, RadioGroup, Switch, Toggle, ToggleGroup, Tabs, Link | Existing controls have different input/activation/focus semantics. Keep the original owners; new controls may use a documented Base behavior individually. |
+| Slider, ValueMapping | Existing Lawn slider supports f64/descending ranges and its own snap/drag policy. Do not silently change precision. Pure helpers are candidates only with proven numerical equivalence. |
+| Calendar, DatePicker | Calendar keyboard selection tested, but focused-day projection unavailable to styling/a11y. DatePicker also needs popup lifecycle qualification. |
+| Input, Editor, Textarea, NumberInput, TimeField, OTP | Preserve existing text and IME owners. Isolated input initialization is not exposed in 1.1.0; NumberInput and TimeField have private module initialization. Standalone OTP is a separate product/security scenario, not a replacement for passwords. |
+| Select, Combobox | Native Lawn ComboBox/RowComboBox and menu surface kept. |
+| Dialog, AlertDialog, Sheet, HoverCard | Separate surface policy and lifetime review required. Do not replace native DialogWindow or native popups with these overlays as a visual shortcut. |
+| Toast, ToastManager, ToastStack | Existing timing, overflow and accessible purpose differ. Retain Lawn lifecycle. |
+| Tree, VirtualList, selection | Base Tree is a separate virtualized view; no automatic replacement of Lawn ListView. Its rendered rows are indexed, selection/expansion are projected but disabled/active-descendant projection needs qualification (source audit below). |
+| Toolbar, ToolbarGroup | Passive grouping is available, but whole-toolbar arrow navigation needs native focus isolation before adoption (source audit below). |
+| GridLayout, GridItem, GridArea | Interactive persisted drag/resize grid, not a substitute for CellLayout's intrinsic row/column/grid measurement. Keyboard initialization is private in pinned release. Candidate only for a real editable dashboard. |
+| Dock module | In-window pane docking/tab-area infrastructure, not Lawn Dock's Wayland layer-shell, foreign window and launcher integration. No system-shell behavior is implied by the name. |
+| Questionnaire | New form workflow family; no existing Lawn equivalent requiring migration. Qualify when a concrete screen needs it. |
+| History, UndoHistory, TextSelection, SelectableText, Text and Markdown | Existing text editing/undo snapshot, clipboard, selection owner and interaction contracts remain. A passive viewer for a separate product is a possible distinct use case; do not install a second global selection layer. |
+| Scrollbar, ScrollBounce, AutoScroll, overscroll/scroll masks | Original Scroller/ScrollView/ScrollBar pipeline retained. Avoid competing axis/gesture ownership. |
+| Motion, animation, reduce motion | New Base primitives may use their own motion in qualified isolated controls. Existing Lawn animations retain timing, f64 geometry and the original reduced-motion policy. |
+| Root, GlobalState, layout direction, Theme, theme_tokens | No wholesale global init or parallel theme. Use the existing Lawn theme and only isolated public primitives as qualified. |
+| TestSupportExt, TestTextExt, measurement, generic geometry/style traits and actions | Infrastructure; use only if relevant to a concrete implementation with native tests. Do not present hidden or private API as a stable product integration. |
+
+## Source audit: keyboard and focus boundaries
+
+These are source-level constraints of pinned 1.1.0 / Fast 0.1.24, not
+claims of a reproduced hardware failure.
+
+* `number_input.rs`, `time_field.rs`, and `input/mod.rs`: module
+  initialization is `pub(crate)`. `lib.rs::init` also initializes
+  popover, dialog, focus trap, root, text and other global facilities. Do
+  not call it for one input. The public pure `step_value` helper can be
+  investigated separately from replacing the editor.
+* `toolbar.rs::move_focus` walks window-wide tab stops with
+  `focus_next/focus_prev`, performing each focus change before deciding
+  whether the result is in the toolbar. Fast `window.rs::focus` ends
+  composition when changing native views, sets focus, synchronizes native
+  focus, clears pending keystrokes and refreshes. Traversal therefore needs
+  a constrained-focus API or proof that no outside target is visited before
+  enabling a mixed native toolbar. Passive ToolbarGroup has no such owner.
+* `tree.rs::TreeState::render` uses the visible index as the row id,
+  projects selected/expanded, and removes handlers from disabled entries.
+  It does not explicitly project disabled state on the TreeItem role or
+  active descendant on the focused Tree root in this code. Multiple
+  selection can survive collapse; the visible selected indices omit hidden
+  rows. A file manager must define hidden selection and stable item identity
+  before attaching real actions. No migration based solely on the model
+  tests.
+* `grid_layout/mod.rs::init` binds move/resize and Tab/Escape actions using
+  private initialization. Its persistent cell layout is intentionally
+  distinct from the existing passive intrinsic sizing and allocation.
+
+## Next gates
+
+First, prove consumption of the already qualified APIs in downstream
+applications using exact published Toolkit pins (native popup policy
+unchanged). Second, choose candidates with a concrete usage and test
+native accessibility, focus, input and rendering. Request upstream features
+for the blocked behaviors rather than fork or duplicate ownership blindly.
+A source-level audit is not a passed implementation test.
