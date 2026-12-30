@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Ported behavior cases from tests/text_field_test.cpp, plus UTF-16 bridge regressions.
 use lawn_toolkit::ui::{
     editable_text::EditableText,

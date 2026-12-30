@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: BSD-3-Clause
 //! Cutefish appearance for gpui-base widgets.
 //!
 //! `ThemeState` and its color mixers remain the source of truth. Base keeps a

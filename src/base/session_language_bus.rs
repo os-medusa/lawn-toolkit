@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Language service signal subscription. All app state is updated on the
 //! receiver's thread; the bus worker neither sets a locale nor touches GPUI.
 use super::{

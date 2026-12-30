@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Multiline editor, sharing the same EditableText undo, selection and IME
 //! state as TextField. Native keyboard movement uses actual shaped lines.
 use super::{geometry::Margins, label::TextAlignment, text_field::TextField};

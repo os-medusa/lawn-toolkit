@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: BSD-3-Clause
 //! A circular account/avatar view using gpui-base's image/fallback slots.
 //! It accepts only the application's already decoded Lawn RasterImage, not
 //! paths or URLs; loading and failure handling remain with the caller.

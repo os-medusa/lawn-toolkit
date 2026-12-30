@@ -1,6 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
-
 use std::io::{self, Write};
 #[derive(Clone, Default, Debug)]
 pub struct CommandLineOption {

@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 use lawn_toolkit::ui::{
     about_dialog::AboutLayout,
     dialog_window::{AlertLayout, DialogLayout, pressed_accent},

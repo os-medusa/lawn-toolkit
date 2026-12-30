@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! The upstream EmbeddedGpu wraps a host-owned current GLES context. GPUI
 //! Fast's public API uses its own platform renderer, not that GL contract.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

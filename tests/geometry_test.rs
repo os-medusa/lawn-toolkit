@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: BSD-3-Clause
 use lawn_toolkit::ui::geometry::{Margins, PointF, RectF, SizeF, Transform};
 
 #[test]

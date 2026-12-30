@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: BSD-3-Clause
 //! Base-owned input contract with the Cutefish button skin.
 #![cfg(feature = "gpui-test-support")]
 use gpui::{

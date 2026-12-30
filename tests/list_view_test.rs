@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 use lawn_toolkit::ui::{geometry::Margins, list_view::ListGeometry};
 #[test]
 fn visible_rows_margins_spacing_and_change_of_pitch() {

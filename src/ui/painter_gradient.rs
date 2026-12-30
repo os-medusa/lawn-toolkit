@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! The stock two-stop, axis-aligned gradient used by the native rounded quad.
 use super::{
     geometry::{PointF, RectF},

@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Frame-clock playback. Codecs compose frames; GPUI uploads and displays them.
 use std::time::{Duration, Instant};
 #[derive(Clone, Debug)]

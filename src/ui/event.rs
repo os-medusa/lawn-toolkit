@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Input records of ui/event.h. Unavailable hardware details keep their upstream
 //! “unknown” value instead of fabricating an evdev code or a timestamp.
 use super::geometry::{PointF, RectF};

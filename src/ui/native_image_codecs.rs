@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Optional system codecs used by the original image decoder. Linux C ABI,
 //! loaded without compiling or bundling a codec or a second renderer.
 use super::{color_profile::SourceProfile, image::Image};

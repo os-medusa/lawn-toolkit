@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Typed client bindings generated from the original compositor XML, not redefined wire messages.
 #[allow(
     unused_imports,

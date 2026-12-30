@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Native GPUI rounded quad adapter for ui/smooth_rectangle.cpp. Deliberately
 //! no SkVertices strip, AA ramp shader or software rasterization.
 use super::geometry::RectF;

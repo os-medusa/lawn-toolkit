@@ -1,6 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
-
 //! shared-mime-info type/alias/subclass indexes, in Cutefish directory order.
 use std::{
     collections::{HashMap, HashSet},

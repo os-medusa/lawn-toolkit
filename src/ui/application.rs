@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Per-application Lawn state. GPUI owns the display connection and event loop.
 use std::{ffi::OsString, path::Path};
 #[derive(Debug)]

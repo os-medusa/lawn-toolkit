@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 use lawn_toolkit::base::session_language::{Environment, SessionLanguage};
 #[test]
 fn replacement_deletion_and_no_op() {

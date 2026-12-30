@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Medusa OS contributors
-// SPDX-License-Identifier: BSD-3-Clause
 //! Shared popup presentation, not a competing popup state machine.
 //!
 //! gpui-base supplies unstyled Positioner and deferred layer ordering for

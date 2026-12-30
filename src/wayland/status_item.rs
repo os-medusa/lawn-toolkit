@@ -1,6 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
-
 //! Compositor-configured status item. This module does not assign a new role to a GPUI window.
 use super::shell_surface::{CommitChanges, Configure, ShellSurfaceState};
 use crate::ui::geometry::RectF;

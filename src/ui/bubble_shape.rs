@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! ui/bubble_shape.cpp: one outline for the popup’s body and its filleted arrow.
 use super::{
     geometry::RectF,

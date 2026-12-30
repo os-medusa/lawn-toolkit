@@ -1,6 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
-
 #![cfg(all(target_os = "linux", feature = "wayland-extensions"))]
 use lawn_toolkit::{
     ui::geometry::RectF,

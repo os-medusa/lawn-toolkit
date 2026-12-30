@@ -1,6 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
-
 //! Row-vector affine transforms. Multiplication maps the left operand first.
 use super::{
     geometry::{Point, PointF, Rect, RectF, fuzzy_is_null, round_to_int},

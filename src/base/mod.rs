@@ -1,6 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
-
 //! Linux desktop and application utilities, independent of the renderer.
 pub mod auto_reset;
 pub mod byte_stream;

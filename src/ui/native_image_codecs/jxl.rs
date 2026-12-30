@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! JPEG XL public C ABI, verified against libjxl v0.11.2:
 //! codestream_header.h, types.h, color_encoding.h and decode.h.
 //! The loader accepts exactly this version, not an arbitrary SONAME.

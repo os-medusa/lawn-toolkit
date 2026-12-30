@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Geometry adapter for the Cutefish rounded-shape painter. Stock GPUI
 //! curves replace the upstream SkSL/CPU coverage engine.
 use super::{

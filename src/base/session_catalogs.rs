@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Reads the same GNU .mo files when the session's LANGUAGE changes after
 //! startup. Native libc gettext has no API to pass an isolated environment.
 use super::session_language::Environment;

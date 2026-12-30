@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: BSD-3-Clause
 #![cfg(feature = "gpui-test-support")]
 use gpui::{Context, IntoElement, ParentElement, Render, Styled, TestApp, Window, div, px};
 use lawn_toolkit::ui::{self, avatar::avatar, raster_image::RasterImage};

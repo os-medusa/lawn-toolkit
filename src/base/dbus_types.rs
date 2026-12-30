@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Native Rust types keep their D-Bus wire signatures. Use Option for the
 //! upstream invalid Variant; no invented sentinel is ever sent on the bus.
 use std::collections::BTreeMap;

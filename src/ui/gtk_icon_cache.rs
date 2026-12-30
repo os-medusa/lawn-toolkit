@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! GTK's on-disk theme directory index; read-only, never creates or updates a cache.
 use std::{fs, io::Read, path::Path, sync::Arc};
 #[derive(Clone)]

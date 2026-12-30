@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Cutefish's tailored UAX #14 pair table. Offsets are UTF-16 code units.
 use icu_properties::{
     CodePointMapData, CodePointSetData,

@@ -1,0 +1,372 @@
+Lawn Toolkit — centralized source notices
+=================================================
+
+Historical notices moved from source file headers at revision
+99a959b1b237bbcdb6b2aeb576b54c9c23a3bc80. These record the previously
+retained notices of the Cutefish port, not authorship of the new Rust
+implementation or endorsement of Lawn. All original license grants remain
+available under their original terms. The repository LICENSE and the
+third-party license files in licenses/ are retained verbatim.
+The original notices on vendored assets, protocols and upstream fixtures
+remain in those files. This index supplements, not replaces, those notices.
+
+Each section below lists the exact original header and every associated
+repository-relative path. For shell scripts the header follows the shebang.
+The trailing blank line, when present, is represented explicitly.
+
+Original header (file start; trailing blank line: no):
+// SPDX-FileCopyrightText: 2026 Medusa OS contributors
+// SPDX-License-Identifier: BSD-3-Clause
+
+Files:
+  src/ui/popup_host.rs
+
+Original header (file start; trailing blank line: no):
+// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
+// SPDX-License-Identifier: BSD-3-Clause
+
+Files:
+  examples/platform_window.rs
+  native/lawn-locale-icu/src/lib.rs
+  src/base/collator.rs
+  src/base/dbus.rs
+  src/base/dbus_types.rs
+  src/base/i18n.rs
+  src/base/locale.rs
+  src/base/locale_formats.rs
+  src/base/session_catalogs.rs
+  src/base/session_language.rs
+  src/base/session_language_bus.rs
+  src/ui/about_dialog.rs
+  src/ui/animated_image.rs
+  src/ui/animation.rs
+  src/ui/appearance.rs
+  src/ui/application.rs
+  src/ui/application_language.rs
+  src/ui/bitmap.rs
+  src/ui/bitmap_painter.rs
+  src/ui/bitmap_private.rs
+  src/ui/blurred_copy.rs
+  src/ui/bubble_shape.rs
+  src/ui/button.rs
+  src/ui/canvas_2d.rs
+  src/ui/cell_layout.rs
+  src/ui/check_box.rs
+  src/ui/clipboard.rs
+  src/ui/color_mixer.rs
+  src/ui/color_profile.rs
+  src/ui/color_provider.rs
+  src/ui/combo_box.rs
+  src/ui/controls.rs
+  src/ui/dated_icon.rs
+  src/ui/dialog_window.rs
+  src/ui/drag.rs
+  src/ui/drop_down_popup.rs
+  src/ui/editable_text.rs
+  src/ui/embedded_files.rs
+  src/ui/embedded_gpu.rs
+  src/ui/embedded_host.rs
+  src/ui/embedded_platform_window.rs
+  src/ui/embedded_window.rs
+  src/ui/event.rs
+  src/ui/fast_blur.rs
+  src/ui/fast_blur_effect.rs
+  src/ui/file_chooser.rs
+  src/ui/file_chooser/portal.rs
+  src/ui/file_drop_area.rs
+  src/ui/font_bitmap.rs
+  src/ui/font_fallback.rs
+  src/ui/font_file.rs
+  src/ui/font_metrics_file.rs
+  src/ui/frame_client.rs
+  src/ui/frame_submission.rs
+  src/ui/geometry.rs
+  src/ui/geometry_conversions.rs
+  src/ui/gif_decoder.rs
+  src/ui/glass_material.rs
+  src/ui/glyph_run.rs
+  src/ui/gtk_icon_cache.rs
+  src/ui/header_backdrop.rs
+  src/ui/header_button.rs
+  src/ui/header_button_group.rs
+  src/ui/header_glyph.rs
+  src/ui/icon.rs
+  src/ui/icon_loader.rs
+  src/ui/icon_theme_lookup.rs
+  src/ui/image.rs
+  src/ui/image_decoder.rs
+  src/ui/image_formats.rs
+  src/ui/image_info.rs
+  src/ui/image_view.rs
+  src/ui/keys.rs
+  src/ui/label.rs
+  src/ui/layer.rs
+  src/ui/layout.rs
+  src/ui/line_break_unicode.rs
+  src/ui/line_breaks.rs
+  src/ui/list_view.rs
+  src/ui/masked_layer.rs
+  src/ui/menu.rs
+  src/ui/menu_view.rs
+  src/ui/multi_effect_blur.rs
+  src/ui/native_image_codecs.rs
+  src/ui/native_image_codecs/heif.rs
+  src/ui/native_image_codecs/jxl.rs
+  src/ui/native_image_codecs/wbmp.rs
+  src/ui/navigation_buttons.rs
+  src/ui/outer_shadow_private.rs
+  src/ui/painter.rs
+  src/ui/painter_gradient.rs
+  src/ui/path.rs
+  src/ui/path_private.rs
+  src/ui/platform_window.rs
+  src/ui/popup_glass.rs
+  src/ui/progress.rs
+  src/ui/raster_image.rs
+  src/ui/retained_bitmap.rs
+  src/ui/round_image_button.rs
+  src/ui/rounded_path.rs
+  src/ui/rounded_shape.rs
+  src/ui/row_combo_box.rs
+  src/ui/scroll_bar.rs
+  src/ui/scroll_view.rs
+  src/ui/scroller.rs
+  src/ui/scroller_native.rs
+  src/ui/search_field.rs
+  src/ui/segmented_control.rs
+  src/ui/shortcut_convention.rs
+  src/ui/sidebar_divider.rs
+  src/ui/slider.rs
+  src/ui/smooth_rectangle.rs
+  src/ui/styled_label.rs
+  src/ui/subsurface.rs
+  src/ui/surrounding_text.rs
+  src/ui/switch.rs
+  src/ui/test_driver.rs
+  src/ui/test_input.rs
+  src/ui/text_area.rs
+  src/ui/text_area_view.rs
+  src/ui/text_configuration.rs
+  src/ui/text_context.rs
+  src/ui/text_field.rs
+  src/ui/text_field_view.rs
+  src/ui/text_input_bridge.rs
+  src/ui/text_layout.rs
+  src/ui/text_lines.rs
+  src/ui/theme.rs
+  src/ui/theme_state.rs
+  src/ui/thumbnail_cache.rs
+  src/ui/toast.rs
+  src/ui/toggle_control.rs
+  src/ui/touch.rs
+  src/ui/translation.rs
+  src/ui/vertical_metrics.rs
+  src/ui/view.rs
+  src/ui/view_native.rs
+  src/ui/view_text.rs
+  src/ui/view_touch.rs
+  src/ui/view_underlay.rs
+  src/ui/window.rs
+  src/ui/window_controls.rs
+  src/ui/window_controls_bitmap.rs
+  src/ui/window_header.rs
+  src/ui/window_restore.rs
+  src/ui/window_tab_bar.rs
+  src/ui/window_tab_bar_view.rs
+  src/ui/zoomable_image_view.rs
+  src/wayland/data_device.rs
+  src/wayland/keyboard.rs
+  src/wayland/mod.rs
+  src/wayland/primary_selection.rs
+  src/wayland/protocols.rs
+  src/wayland/selection.rs
+  src/wayland/text_input.rs
+  src/wayland/wayland_window.rs
+  tests/animated_image_test.rs
+  tests/animation_test.rs
+  tests/application_language_test.rs
+  tests/base_mime_reference_test.rs
+  tests/bitmap_adapter_test.rs
+  tests/bitmap_painter_test.rs
+  tests/bubble_shape_test.rs
+  tests/canvas_2d_test.rs
+  tests/cell_layout_test.rs
+  tests/collator_test.rs
+  tests/color_profile_adapter_test.rs
+  tests/color_test.rs
+  tests/dated_icon_test.rs
+  tests/dbus_ipc_test.rs
+  tests/dbus_types_test.rs
+  tests/dialogs_model_test.rs
+  tests/embedded_state_test.rs
+  tests/font_file_test.rs
+  tests/format_parity_test.rs
+  tests/gif_decoder_adapter_test.rs
+  tests/gpui_animated_image_test.rs
+  tests/gpui_application_language_test.rs
+  tests/gpui_dated_icon_test.rs
+  tests/gpui_editing_menu_test.rs
+  tests/gpui_embedded_test.rs
+  tests/gpui_glyph_transform.rs
+  tests/gpui_icon_loader_test.rs
+  tests/gpui_image_view_test.rs
+  tests/gpui_linux_fallback.rs
+  tests/gpui_linux_font_smoke.rs
+  tests/gpui_linux_glyph_bitmap.rs
+  tests/gpui_menu_test.rs
+  tests/gpui_platform_test.rs
+  tests/gpui_retained_bitmap_test.rs
+  tests/gpui_scroll_test.rs
+  tests/gpui_search_field_test.rs
+  tests/gpui_selection_scroll_test.rs
+  tests/gpui_text_area_test.rs
+  tests/gpui_text_layout_test.rs
+  tests/gpui_thumbnail_cache_test.rs
+  tests/gpui_wayland_native_test.rs
+  tests/gpui_zoomable_image_view_test.rs
+  tests/header_backdrop_test.rs
+  tests/header_controls_test.rs
+  tests/i18n_test.rs
+  tests/icon_loader_adapter_test.rs
+  tests/icon_theme_test.rs
+  tests/image_view_test.rs
+  tests/input_bridge_test.rs
+  tests/layout_test.rs
+  tests/line_breaks_test.rs
+  tests/list_view_test.rs
+  tests/locale_formats_test.rs
+  tests/locale_test.rs
+  tests/native_image_codecs_test.rs
+  tests/outer_shadow_native_test.rs
+  tests/painter_media_test.rs
+  tests/painter_test.rs
+  tests/path_access_native_test.rs
+  tests/path_geometry_test.rs
+  tests/platform_model_test.rs
+  tests/range_controls_test.rs
+  tests/scroll_test.rs
+  tests/scroller_native_test.rs
+  tests/scroller_test.rs
+  tests/segmented_control_test.rs
+  tests/session_language_test.rs
+  tests/shape_native_test.rs
+  tests/text_area_test.rs
+  tests/text_field_test.rs
+  tests/thumbnail_cache_test.rs
+  tests/toggle_controls_test.rs
+  tests/view_input_test.rs
+  tests/wbmp_codec_test.rs
+  tests/window_controls_bitmap_test.rs
+  tests/window_tab_bar_native.rs
+  tests/window_tab_bar_test.rs
+  tests/zoomable_image_view_test.rs
+
+Original header (file start; trailing blank line: yes):
+// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
+// SPDX-License-Identifier: BSD-3-Clause
+
+Files:
+  src/base/application_bundle.rs
+  src/base/application_registry.rs
+  src/base/auto_reset.rs
+  src/base/byte_stream.rs
+  src/base/command_line.rs
+  src/base/desktop_entry.rs
+  src/base/elapsed_timer.rs
+  src/base/event_loop.rs
+  src/base/file.rs
+  src/base/file_watcher.rs
+  src/base/geometry.rs
+  src/base/hash.rs
+  src/base/json.rs
+  src/base/local_socket.rs
+  src/base/logging.rs
+  src/base/lru_cache.rs
+  src/base/mime_apps.rs
+  src/base/mime_database.rs
+  src/base/mime_detection.rs
+  src/base/mod.rs
+  src/base/paths.rs
+  src/base/process.rs
+  src/base/property_list.rs
+  src/base/region.rs
+  src/base/settings.rs
+  src/base/signal.rs
+  src/base/strings.rs
+  src/base/thread_pool.rs
+  src/base/timer.rs
+  src/base/transform.rs
+  src/base/uniform_types.rs
+  src/base/url.rs
+  src/base/uuid.rs
+  src/base/weak_ptr.rs
+  src/ui/color_id.rs
+  src/ui/popup_placement.rs
+  src/ui/toolkit_colors.rs
+  src/wayland/gpui_toplevel.rs
+  src/wayland/main_menu.rs
+  src/wayland/shell_surface.rs
+  src/wayland/status_item.rs
+  src/wayland/surface_extensions.rs
+  src/wayland/trusted_connection.rs
+  tests/base_applications_test.rs
+  tests/base_desktop_entry_test.rs
+  tests/base_documents_test.rs
+  tests/base_geometry_test.rs
+  tests/base_helpers_test.rs
+  tests/base_mime_bundle_test.rs
+  tests/base_settings_socket_test.rs
+  tests/base_system_events_test.rs
+  tests/base_workers_logging_test.rs
+  tests/wayland_protocol_test.rs
+
+Original header (file start; trailing blank line: no):
+// SPDX-License-Identifier: BSD-3-Clause
+
+Files:
+  examples/dump_palette.rs
+  examples/gallery.rs
+  examples/native_blur_panel.rs
+  native/lawn-locale-icu/build.rs
+  src/lib.rs
+  src/ui/accordion.rs
+  src/ui/avatar.rs
+  src/ui/base_theme.rs
+  src/ui/color_palette.rs
+  src/ui/input.rs
+  src/ui/input/menu.rs
+  src/ui/mod.rs
+  src/ui/nav_stack.rs
+  src/ui/pagination.rs
+  src/ui/resizable.rs
+  src/ui/sparkline.rs
+  src/ui/table.rs
+  src/ui/tooltip.rs
+  tests/geometry_test.rs
+  tests/gpui_account_badge_test.rs
+  tests/gpui_button_contract_test.rs
+  tests/gpui_color_palette_test.rs
+  tests/gpui_data_table_test.rs
+  tests/gpui_dialogs_test.rs
+  tests/gpui_disclosure_section_test.rs
+  tests/gpui_header_controls_test.rs
+  tests/gpui_label_layout_test.rs
+  tests/gpui_navigation_stack_test.rs
+  tests/gpui_pagination_bar_test.rs
+  tests/gpui_progress_base_test.rs
+  tests/gpui_sparkline_test.rs
+  tests/gpui_split_view_test.rs
+  tests/gpui_suite.rs
+  tests/gpui_theme_test.rs
+  tests/gpui_toggle_contract_test.rs
+  tests/gpui_tooltip_content_test.rs
+  tests/gpui_user_avatar_test.rs
+  tests/gpui_widget_test.rs
+  tests/label_test.rs
+  tests/model_suite.rs
+
+Original header (after shebang; trailing blank line: no):
+# SPDX-License-Identifier: BSD-3-Clause
+
+Files:
+  scripts/install-translations.sh

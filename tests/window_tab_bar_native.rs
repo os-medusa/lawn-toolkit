@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Source scenarios: tests/window_tab_bar_test.cpp, driven through real GPUI events.
 #![cfg(feature = "gpui-test-support")]
 use gpui::{

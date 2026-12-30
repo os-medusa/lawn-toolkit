@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: BSD-3-Clause
 //! A compact expandable settings section using gpui-base Accordion.
 //! Use the public Base parts directly, or the single-section focus-restoring recipe.
 //! The recipe owns the controlled state, focus restoration and appearance. Base

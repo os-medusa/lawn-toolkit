@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 #![cfg(feature = "native-locale")]
 use lawn_toolkit::base::locale::*;
 fn date(s: &str) -> CalendarDate {

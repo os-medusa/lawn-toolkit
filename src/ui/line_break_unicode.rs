@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Code-unit soft break override from the LineBreakUnicode wrapper in
 //! ui/line_breaks.cpp. ICU keeps its hard breaks and both boundary flags.
 //! Native GPUI shaping and the other ICU services do not need a Skia adapter.

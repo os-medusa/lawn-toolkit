@@ -1,6 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
-
 //! Linux fd/timer dispatcher for application services. Nonblocking dispatch also
 //! exposes an epoll fd that a host loop can watch. This is not a second GUI renderer.
 use std::{

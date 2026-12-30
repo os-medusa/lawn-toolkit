@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Header-only dimensions and motion flags. See docs/images.md for codecs.
 use image::{ImageFormat, ImageReader};
 use std::{

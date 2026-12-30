@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Cutefish dialogs use GPUI modal windows and their own alert content, not a
 //! platform message box that would replace the original buttons and geometry.
 use super::geometry::{Color, RectF};

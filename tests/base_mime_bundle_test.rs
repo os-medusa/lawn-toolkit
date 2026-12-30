@@ -1,6 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
-
 use lawn_toolkit::base::{
     application_bundle as app, desktop_entry::DesktopEntry, file::write_atomically,
     mime_database::Database, mime_detection::Detection,

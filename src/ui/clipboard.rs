@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Ordered MIME offers and the GPUI clipboard. No shadow system clipboard.
 pub const TEXT_TYPES: [&str; 5] = [
     "text/plain;charset=utf-8",

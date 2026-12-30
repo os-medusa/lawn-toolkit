@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! The language-specific portion of ui/application.cpp: session updates,
 //! gettext domain and effective text locale. The bus delivers on its worker,
 //! but recomputing the model, notifying listeners and redrawing are UI work.

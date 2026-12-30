@@ -1,6 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
-
 use std::time::{Duration, Instant};
 /// Reading an unstarted timer returns None, rather than exposing the platform clock epoch.
 #[derive(Clone, Default, Debug)]

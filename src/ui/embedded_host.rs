@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Host notifications from ui/embedded_host.h. A caller which actually owns
 //! the display/backend must provide the implementations. Default refusal/no-op
 //! has the same meaning as the original unimplemented host callbacks.

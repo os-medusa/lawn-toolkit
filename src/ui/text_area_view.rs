@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Native GPUI shaping, measurement and painting for ui/text_area.cpp. The
 //! shared TextFieldView owns focus, the platform input handler and clipboard.
 use super::*;

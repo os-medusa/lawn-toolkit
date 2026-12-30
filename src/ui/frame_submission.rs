@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Original frame submission settings for a host that actually owns its renderer.
 //! GPUI Fast does not expose the pre-swap GL-current hook, so normal GPUI
 //! windows never trigger this handler or alter their renderer with this flag.

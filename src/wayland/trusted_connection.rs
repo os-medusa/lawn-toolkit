@@ -1,6 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
-
 //! Protocol half of TrustedConnection. Only consumes a socket explicitly granted by
 //! the session; no fallback to WAYLAND_DISPLAY, environment override or role escalation.
 //! GPUI 0.1.24 cannot create a render window on this supplied connection.

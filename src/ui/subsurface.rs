@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Subsurface geometry/visibility and GPUI's actual native composition API.
 //! A GPUI external producer owns its attachment/context/buffers and fences;
 //! GPUI deliberately cannot place a surface below the base window.

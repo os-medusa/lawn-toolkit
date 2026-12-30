@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Use the original toolkit's domain to reuse its installed .mo files.
 use crate::base::i18n;
 pub const TRANSLATION_DOMAIN: &str = "cutefish-toolkit";

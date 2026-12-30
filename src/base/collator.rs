@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! ICU sort keys, numeric mode, secondary strength and shifted punctuation.
 //! The C locale intentionally retains ASCII byte folding only.
 use super::locale::Locale;

@@ -1,6 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
-
 //! Whole/fractional pixel geometry; rectangle edges are half-open.
 use std::{fmt, ops::*};
 pub fn round_to_int(v: f64) -> i32 {

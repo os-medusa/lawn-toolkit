@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Port of ui/animation.cpp. Call frame() while rendering the owning GPUI
 //! entity; GPUI owns the clock, frame callbacks, and their window lifetime.
 use std::time::Duration;

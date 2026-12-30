@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! CPU bitmap export of the original window_controls.cpp.
 //! All clipping, gradients, drawing and blending use tiny-skia/resvg.
 //! The original rim's CPU coverage equations are retained here; the native

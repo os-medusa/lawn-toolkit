@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Thumb geometry, interaction and visibility from Cutefish `ui/scroll_bar`.
 
 use super::geometry::{PointF, RectF};

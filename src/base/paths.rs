@@ -1,6 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
-
 //! Upstream uses passwd (not HOME) and fixed XDG default paths (not XDG_*).
 use std::{
     ffi::{CStr, CString, OsStr},

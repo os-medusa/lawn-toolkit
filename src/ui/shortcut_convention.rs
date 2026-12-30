@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Cached org.cutefish.Keyboard1 shortcutConvention. Before the service
 //! returns a value (including when there is no session bus) the answer is
 //! false. The session's signal/NameOwnerChanged bridge can call update after

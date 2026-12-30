@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Reference geometries in tests/cell_layout_test.cpp.
 use lawn_toolkit::ui::{
     cell_layout::{Alignment as A, Cell, CellLayout as L, LayoutHints as H, centered_start},

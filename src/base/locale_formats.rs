@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Original token/date/size formatter on the system ICU4C locale datasets.
 use super::*;
 use lawn_locale_icu as icu;

@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: BSD-3-Clause
 //! The existing toggle controls own Space, not a parent's default Enter.
 //! Use actual GPUI key and pointer dispatch, not only model methods.
 #![cfg(feature = "gpui-test-support")]

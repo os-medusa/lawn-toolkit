@@ -1,6 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
-
 //! MIME application and terminal preferences. Unchanged lines are kept as bytes.
 #[cfg(feature = "dbus")]
 use super::thread_pool::ThreadPool;

@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Input sequences from upstream tests/scroll_test.cpp, plus the thresholds
 //! in ui/scroller.cpp that affect a pager and the device-time offset.
 use lawn_toolkit::ui::{

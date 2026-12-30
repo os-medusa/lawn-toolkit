@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! The artwork bundled by Cutefish IconLoader, passed to GPUI's SVG renderer.
 pub fn embedded_glyph(name: &str, logical_size: f64) -> Option<&'static [u8]> {
     if logical_size <= 12.0 + 1e-6 {

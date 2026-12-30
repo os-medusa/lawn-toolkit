@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! The tab strip as native GPUI elements, laid out at its actual bounds.
 use super::*;
 use crate::ui::{

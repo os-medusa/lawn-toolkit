@@ -1,6 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
-
 //! Optional Cutefish requests on the exact surface/display pair borrowed from a host window.
 //! Do not commit, destroy or take over the host's wl_surface. The compositor applies the effects.
 use super::{

@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 // Based on the SegmentedControl cases in tests/controls_test.cpp.
 use lawn_toolkit::ui::{
     color_id::ColorId,

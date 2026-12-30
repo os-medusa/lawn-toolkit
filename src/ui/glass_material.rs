@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Compositor glass settings from ui/window.h; this is data, not a renderer.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GlassMaterial {

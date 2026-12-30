@@ -1,6 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
-
 //! File replacement, attribute and close events using one inotify fd per loop.
 use super::event_loop::{EventLoop, owned};
 use std::{

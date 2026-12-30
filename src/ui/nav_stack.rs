@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: BSD-3-Clause
 //! An immediate, focus-safe browser-style navigation host for new Lawn views.
 //! Base owns the actual history and the mounted page; the adapter owns only
 //! focus handoff, guarded at the current rendered page boundary.

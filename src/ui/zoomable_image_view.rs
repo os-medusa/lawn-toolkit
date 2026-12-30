@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! ZoomableImageView's geometry in logical units, with zoom in device pixels per image pixel.
 use super::{
     geometry::{PointF, RectF, SizeF},

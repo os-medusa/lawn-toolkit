@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Filesystem path of a themed icon. Matches upstream's uncached directory scan.
 use std::{
     collections::{HashMap, HashSet},

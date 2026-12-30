@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Double-precision adapters for the verb path in ui/path_private.h. GPUI's
 //! paint-ready outline is opaque; keep the editable Bezier data for a round trip.
 #[cfg(feature = "gpui-fast")]

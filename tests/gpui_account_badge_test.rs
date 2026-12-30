@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: BSD-3-Clause
 #![cfg(all(
     feature = "gpui-test-support",
     target_os = "linux",

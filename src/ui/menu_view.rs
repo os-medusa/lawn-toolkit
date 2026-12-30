@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! GPUI's anchored surface, scroll handle and beyond-window presentation.
 //! The opaque fill is Cutefish's no-compositor-glass fallback.
 use super::{CONTENT_MARGIN, Choice, Menu, MenuItemState, ROW_HEIGHT, SEPARATOR_HEIGHT};

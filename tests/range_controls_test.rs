@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Slider cases include Cutefish's controls_test.cpp test vectors.
 use lawn_toolkit::ui::{
     geometry::{PointF, RectF, SizeF},

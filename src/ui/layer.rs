@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! The retained subtree use of ui/layer.h. GPUI owns invalidation and frame reuse;
 //! this is not a public offscreen texture and does not give access to damage pixels.
 #[cfg(feature = "gpui-fast")]

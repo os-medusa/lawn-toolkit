@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! FishUI's icon on a round plate. File sources use GPUI's untinted image
 //! loader, glyphs its SVG mask. Named sources use the toolkit icon-theme lookup.
 use super::{

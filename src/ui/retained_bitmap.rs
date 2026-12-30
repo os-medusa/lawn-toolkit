@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Shared CPU bitmap with an optional native GPUI dynamic texture; see ui/canvas_2d.cpp.
 use super::bitmap::Bitmap;
 use crate::base::geometry::Rect;

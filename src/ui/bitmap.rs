@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Copy-on-write bitmaps with transparent padding, as in ui/bitmap.cpp.
 pub use super::image_decoder::{ImageScaling as Scaling, scaled_size};
 use super::{

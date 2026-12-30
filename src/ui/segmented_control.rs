@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Port of ui/segmented_control.{h,cpp}. One focus stop per item; Space
 //! picks on release. Programmatic changes never call on_current_changed.
 use super::{

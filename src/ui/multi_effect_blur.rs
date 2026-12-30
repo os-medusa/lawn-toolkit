@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Original effect parameters, not a replacement sampler or compositor.
 pub fn texture_length(logical: f64, scale: f64) -> i32 {
     (((logical - 1e-6).ceil() * scale).round() as i32).max(1)

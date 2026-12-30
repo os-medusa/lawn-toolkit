@@ -1,6 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
-
 //! Single-threaded signal; emission snapshots the slots, not their connected flags.
 use std::{
     cell::{Cell, RefCell},

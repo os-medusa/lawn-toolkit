@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Name-based operations from ui/test_driver. Drive the actual GPUI window;
 //! no independently computed stacking order and no OS-wide input injection.
 use super::{

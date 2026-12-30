@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Register the focused editor with the real GPUI input method handler.
 //! The backend, not the toolkit, enables/disables text-input-v3 on the seat.
 pub use crate::ui::event::{TextInputEvent, TextInputState, TextPurpose};

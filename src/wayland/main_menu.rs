@@ -1,6 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
-
 //! Global menu protocol for an existing xdg toplevel; this is not an in-window popup.
 use super::protocols::main_menu::{
     cutefish_main_menu_manager_v1::CutefishMainMenuManagerV1 as Manager,

@@ -1,6 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
-
 //! Canonical, sorted y-x bands of half-open pixel rectangles.
 use super::geometry::{Point, Rect};
 use std::{fmt, ops::*};

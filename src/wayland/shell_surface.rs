@@ -1,6 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
-
 //! Configure/ack state of shell_surface.cpp, independent of who renders buffers.
 //! GPUI owns ack/commit for its own xdg windows; this state is for other roles.
 use crate::ui::geometry::{PointF, RectF};

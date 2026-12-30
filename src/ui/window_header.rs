@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! A client-side title bar. The native compositor moves and zooms the window;
 //! install a close-request handler before embedding in a multi-window app.
 //! As upstream, with no handler a regular window's close action quits the app.

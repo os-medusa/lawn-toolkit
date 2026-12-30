@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Once GPUI recognizes a native hold, the original touch.cpp actions run
 //! against its actual hitbox. The recognizer and timer still belong to GPUI.
 use super::*;

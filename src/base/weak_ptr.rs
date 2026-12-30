@@ -1,6 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
-
 //! Single-threaded weak pointers. The target uses Rust's Rc/Weak ownership;
 //! a separately weak generation token allows explicit invalidation without destroying it.
 use std::rc::{Rc, Weak};

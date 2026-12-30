@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Run under a graphical Wayland session: cargo run --features gallery --example platform_window
 use gpui::{AppContext, AsyncApp};
 use lawn_toolkit::ui::{

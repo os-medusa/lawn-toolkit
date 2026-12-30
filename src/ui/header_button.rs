@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Cutefish's pointer-operated title-bar button; subscribes to ButtonClicked.
 use super::{
     geometry::{Color, RectF, SizeF},

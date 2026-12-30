@@ -1,6 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
-
 //! Filename globs and binary magic rules loaded from the shared MIME database;
 //! the public file entry point reads at most 16 KiB and is meant for a worker thread.
 use super::mime_database::{self as mime, Database, add};

@@ -1,5 +1,4 @@
 #!/bin/sh
-# SPDX-License-Identifier: BSD-3-Clause
 # GNU gettext catalogs keep the original Cutefish toolkit domain.
 set -eu
 src=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)

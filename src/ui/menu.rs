@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Menu items, rows and navigation from ui/menu.cpp. Indices are stable item
 //! indices, not positions in the filtered list of visible rows.
 #![cfg_attr(not(feature = "gpui-fast"), allow(dead_code))]

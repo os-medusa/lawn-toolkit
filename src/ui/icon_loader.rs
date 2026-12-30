@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Original icon selection and plate geometry. image-rs/resvg perform the
 //! actual sampling; GPUI assets perform work off the drawing thread.
 use super::{

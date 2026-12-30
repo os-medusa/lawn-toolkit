@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Calendar slots in an @dated SVG. The same stock resvg engine used for
 //! normal SVGs shapes, measures and paints all labels. No custom renderer.
 use super::{geometry::RectF, image::Image};

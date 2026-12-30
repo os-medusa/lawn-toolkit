@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Sequential GIF frames composed by image-rs, with the upstream public loop and delay conventions.
 use image::{AnimationDecoder, ImageDecoder};
 use std::io::{Cursor, Read, Seek, SeekFrom};

@@ -1,6 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
-
 //! Lazy worker threads. Work runs to completion; dropping the Job suppresses
 //! its foreground result. Completion handlers stay on the origin loop (may use Rc).
 use super::event_loop::{EventLoop, LoopHandle};

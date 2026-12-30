@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 // Mirrors FontFileTest.GlyphsRenderOnABitmapCutToTheirInk/GlyphsOfNoFontRenderNothing.
 #![cfg(all(feature = "gallery-capture", target_os = "linux"))]
 use lawn_toolkit::ui::{

@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Application paths from ui/path.cpp. GPUI builds and paints the curves;
 //! kurbo supplies the geometry queries that were delegated to Skia.
 use super::geometry::{Color, PointF, RectF};

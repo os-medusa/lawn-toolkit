@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 use lawn_toolkit::ui::{geometry::Color, icon_loader::*, image::Image};
 use std::{fs, path::PathBuf};
 struct Temp(PathBuf);

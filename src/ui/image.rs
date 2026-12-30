@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Unpremultiplied 0xAARRGGBB words in row-major order, like ui/image.h.
 use super::geometry::Color;
 use image::{DynamicImage, ImageDecoder, ImageEncoder, ImageReader, RgbaImage};

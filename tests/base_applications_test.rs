@@ -1,6 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
-
 use lawn_toolkit::base::{
     application_registry::ApplicationRegistry as Reg, event_loop::EventLoop,
     file::write_atomically, mime_apps as prefs,

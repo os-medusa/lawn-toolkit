@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 // Port of the toggle cases in tests/controls_test.cpp plus boundary cases.
 use lawn_toolkit::ui::{
     check_box::{ButtonGroup, CheckBox, RadioButton},

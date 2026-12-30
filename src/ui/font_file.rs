@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Fontconfig's own file scanner, coverage and installed-file lookup.
 use fontconfig_sys::{self as fc, constants::*};
 use std::{

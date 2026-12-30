@@ -1,6 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
-
 //! Local file URLs preserve native Unix path bytes, including non-UTF-8 names.
 use super::strings::{hex, trimmed};
 use std::{

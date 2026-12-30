@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! State and signal handler for org.cutefish.Services.Language. Pass replies
 //! received by the D-Bus layer to refresh; fetching the property is separate.
 use super::{

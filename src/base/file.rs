@@ -1,6 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
-
 //! Atomic file replacement and temporary objects; contents and paths remain byte-safe.
 use std::{
     ffi::OsString,

@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: BSD-3-Clause
 //! Small read-only data tables in the Lawn style, built on gpui-base's
 //! table accessibility elements. The application owns the data; this
 //! stateless renderer does not sort, select, scroll, or virtualize rows.

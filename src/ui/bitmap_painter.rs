@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Paints into the caller's CPU bitmap with resvg's stock tiny-skia backend.
 //! This is not a window renderer and cannot capture a GPUI surface.
 use super::{

@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Reuse the original Settings INI and keys; never overwrite normal size
 //! with the dimensions of a full-screen or maximized surface.
 use super::geometry::SizeF;

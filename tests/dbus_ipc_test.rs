@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! This exercises real zbus dispatch on **in-process** peers only.
 #![cfg(feature = "dbus-test-support")]
 use futures_lite::StreamExt;

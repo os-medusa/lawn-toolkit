@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Thin wrappers for the stable UTF-16 date/resource APIs used by Cutefish.
 //! All locale and formatting policy stays in the main Rust crate.
 use std::{

@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Only real platform operations exposed by GPUI Fast. There is no second backend.
 pub use super::popup_placement::{
     PopupAnchor, PopupAnchor as PopupGravity, PopupPlacement, WindowStates,

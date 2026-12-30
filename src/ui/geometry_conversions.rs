@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Typed conversions from ui/geometry_conversions.h. Native GPUI bounds are logical
 //! pixels, not physical/device rectangles.
 use crate::{base::geometry as base, ui::geometry as ui};

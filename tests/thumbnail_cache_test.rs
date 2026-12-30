@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 use lawn_toolkit::ui::{
     image::Image,
     thumbnail_cache::{ThumbnailCache, cache_name, file_uri, flavor},

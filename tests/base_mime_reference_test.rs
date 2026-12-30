@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Original Cutefish Framework FilesTest.SniffsTypesByNameAndContents and
 //! MimeSnifferTest.LocalDirectoryDeletesSystemGlobs. The system MIME database
 //! and update-mime-database are host dependencies; the user overlay is isolated.

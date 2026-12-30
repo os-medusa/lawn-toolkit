@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Cutefish IPC over zbus. Native typed bodies (including multi-value tuples)
 //! replace variadic C++ append/read. Dropping a stream or Slot unregisters it;
 //! the transport, owner filtering, marshalling and fds belong to zbus.

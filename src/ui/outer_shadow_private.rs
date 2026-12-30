@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! ui/outer_shadow_private.h: blur the caster while excluding its interior.
 //! A square caster's difference clip is representable using GPUI ContentMask.
 //! Never pass off an ordinary drop shadow beneath transparent corners as this effect.

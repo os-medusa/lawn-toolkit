@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! A GPUI Fast viewport with Cutefish overlay scroll bars. Layout, clipping,
 //! scroll offsets and wheel/touchpad dispatch use GPUI. Pointer gestures use
 //! Cutefish Scroller's original frame-sampled motion; GPUI supplies touchscreen momentum.

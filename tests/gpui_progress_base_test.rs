@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: BSD-3-Clause
 //! Progress accessibility uses Base, with the original Lawn paint as oracle.
 #![cfg(feature = "gpui-test-support")]
 

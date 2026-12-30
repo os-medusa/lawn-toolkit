@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! File glyph preview (ui/font_file.cpp). The native GPUI Linux font
 //! backend provides every raster mask and advance; image::imageops composites
 //! them on transparent pixels. No custom rasterizer, alternate window, GL

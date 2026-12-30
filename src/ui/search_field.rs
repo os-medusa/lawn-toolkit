@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 use super::{color_mixer::ColorRecipe, geometry::RectF, text_field::TextField};
 #[derive(Clone)]
 pub struct SearchFieldStyle {

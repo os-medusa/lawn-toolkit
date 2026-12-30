@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 // Port of src/ui/geometry.h and geometry.cpp.
 use std::ops::{Add, AddAssign, Div, Mul, Sub, SubAssign};
 

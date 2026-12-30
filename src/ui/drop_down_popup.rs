@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! A retained GPUI view in the toolkit's opaque fallback surface. GPUI Fast
 //! presents the deferred element in a platform popup where available.
 use super::{

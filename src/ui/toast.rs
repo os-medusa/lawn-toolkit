@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Bottom-center window overlay. Add the Toast entity last in the root's
 //! relative container (GPUI window overlays are application-owned).
 use super::geometry::{RectF, SizeF};

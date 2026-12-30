@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: BSD-3-Clause
 #![cfg(feature = "gpui-test-support")]
 use gpui::{
     AppContext, Bounds, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,

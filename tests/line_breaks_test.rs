@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 use lawn_toolkit::ui::line_breaks::line_breaks;
 #[test]
 fn break_opportunities_match_all_upstream_reference_strings() {

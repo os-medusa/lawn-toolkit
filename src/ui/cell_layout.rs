@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Rows, columns and grids from ui/cell_layout.cpp. Unlike flex-grow,
 //! Cutefish uses implicit sizes as weights, snaps positions, then applies margins.
 use super::geometry::{Margins, RectF, SizeF};

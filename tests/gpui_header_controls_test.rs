@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: BSD-3-Clause
 #![cfg(feature = "gpui-test-support")]
 use gpui::{
     App, AppContext, Context, Entity, IntoElement, MouseButton, ParentElement, Render, Styled,

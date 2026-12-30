@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Frame/input bridge for the stock GPUI ScrollHandle. Only the unrepresentable
 //! (out-of-range or fractional-pixel) remainder is applied to the child with
 //! GPUI's own prepaint offset, so native layout, hitboxes and text move together.

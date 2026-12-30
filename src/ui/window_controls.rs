@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Native GPUI controls, and an offscreen bitmap export for external frames.
 //! The CPU exporter preserves the original plate/rim math without replacing
 //! the live GPUI window renderer or sampling its backdrop.

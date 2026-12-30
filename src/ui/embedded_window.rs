@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! EmbeddedWindow's host-side state. A native backend must still supply
 //! layout/draw/input; this type does not fabricate an offscreen GPUI window.
 pub use super::embedded_platform_window::{Frame, FrameError};

@@ -1,6 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
-
 //! Nonblocking Unix socket clients and listeners on the application loop.
 use super::event_loop::{EventLoop, owned};
 use std::{

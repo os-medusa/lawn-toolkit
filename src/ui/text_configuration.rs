@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Configuration for subsequently created toolkit fontconfig lookup contexts.
 //! GPUI does not expose replacement of the renderer's fontconfig handle.
 use std::{

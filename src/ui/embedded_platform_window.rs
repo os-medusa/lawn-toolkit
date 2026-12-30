@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Render-request latch and geometry/frame metadata at an embedded host's
 //! driver boundary. This is not a replacement gpui::PlatformWindow renderer.
 use super::geometry::{Rect, SizeF};

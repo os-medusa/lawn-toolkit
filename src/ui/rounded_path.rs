@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! The source's eight cubic segments per continuous (x³ + y³ = 1) corner.
 use super::{
     geometry::{PointF, RectF},

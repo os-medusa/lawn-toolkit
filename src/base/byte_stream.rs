@@ -1,6 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
-
 //! Fixed-width integer I/O. A short read poisons every subsequent read; seeking does not clear it.
 #[derive(Default, Debug, Clone, Copy)]
 pub enum Endian {

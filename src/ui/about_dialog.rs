@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! The implementation and tests in Cutefish use 280 (not the stale header's
 //! 300). The link alone is clickable; repeated show raises the existing window.
 use super::geometry::{RectF, SizeF};

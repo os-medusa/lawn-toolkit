@@ -95,9 +95,12 @@ See [all upstream module coverage](docs/port-status.md), [base utilities](docs/b
 
 ## License and attribution
 
-Original Cutefish Toolkit code: Copyright 2026 Reion Wong
-<reionwong@gmail.com>, BSD-3-Clause. The original license is retained in
-`LICENSE` and translated source files preserve their SPDX notices.
+The original Cutefish Toolkit BSD-3-Clause license is retained in
+[`LICENSE`](LICENSE). Historical SPDX notices from the Rust port are
+centralized with their exact source paths in
+[`SOURCE-NOTICES.txt`](SOURCE-NOTICES.txt); they do not attribute
+authorship of the new Rust implementation to the original copyright holder.
+Vendored source assets, fixtures and third-party notices remain unchanged.
 Lawn Toolkit is separately maintained and is not endorsed by Cutefish.
 
 GPUI Fast 0.1.24 is Apache-2.0, Copyright Zed Industries, Inc. and Longbridge.

@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Locale categories, regional preferences and decimal formatting from
 //! base/locale.cpp. Region/language maximization and symbols come from ICU4X.
 use super::session_language::Environment;

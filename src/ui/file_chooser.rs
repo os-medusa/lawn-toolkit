@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Desktop file picker. GPUI's basic API uses the native portal on Linux.
 //! An option not representable by that API returns Unsupported, never a
 //! deceptively unfiltered dialog. A dropped task cannot dismiss the OS picker.

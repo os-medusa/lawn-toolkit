@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Bytes built into the toolkit by basename, as in EmbedFiles.cmake. SkSL
 //! entries are accessible data, not GPUI shaders and are not compiled or run.
 pub struct EmbeddedFile {

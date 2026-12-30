@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 use super::{header_button::HeaderButton, header_button_group::HeaderButtonGroup};
 use gpui::{App, Context, Entity, Render, Window, prelude::*};
 pub struct NavigationButtons {

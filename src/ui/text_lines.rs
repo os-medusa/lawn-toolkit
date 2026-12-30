@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Line-start algorithm adapted from text_lines.cpp. GPUI supplies glyph
 //! advances; Skia's per-glyph right-bearing corrections do not apply.
 use super::{line_breaks::break_attributes, text_area::WrapMode};

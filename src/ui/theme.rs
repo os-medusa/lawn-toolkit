@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 // Port of src/ui/theme.h and the palette constructors in theme.cpp.
 use super::geometry::Color;
 #[derive(Clone, Debug, PartialEq)]

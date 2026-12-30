@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Seat selections delegated to GPUI. The app never creates a second wl_data_source.
 use crate::ui::clipboard::Clipboard;
 pub use crate::ui::clipboard::{ClipboardError, ClipboardMode, MimeData, TEXT_TYPES};

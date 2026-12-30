@@ -1,6 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
-
 //! ASCII operations use all six ASCII whitespace characters (including vertical tab).
 //! Byte-oriented APIs preserve non-UTF-8 data where the C++ API can return it.
 use std::{borrow::Cow, cmp::Ordering};

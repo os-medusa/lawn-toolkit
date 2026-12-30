@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! ui/layout.cpp. BoxLayout's stretch and Grid's equal track sharing are
 //! distinct from the size-proportional CellLayout solver.
 pub use super::cell_layout::{Alignment, Cell, LayoutHints};

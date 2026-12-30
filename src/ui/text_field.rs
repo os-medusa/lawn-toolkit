@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Single-line edit state from ui/text_field.cpp. The GPUI input adapter is TextFieldView.
 use super::{color_mixer::ColorRecipe, editable_text::EditableText};
 use std::{ops::Range, rc::Rc};

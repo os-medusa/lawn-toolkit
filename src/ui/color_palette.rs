@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: BSD-3-Clause
 //! An accessible color palette for new Lawn settings/control views.
 //! Base ColorSwatch owns click and keyboard activation. Lawn owns the
 //! controlled exact Color, roving focus and the appearance only.

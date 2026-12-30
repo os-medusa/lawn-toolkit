@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! The small XBM and ICNS helpers from image_formats.cpp. Main codecs use image-rs.
 use super::image::Image;
 pub fn is_icns(b: &[u8]) -> bool {

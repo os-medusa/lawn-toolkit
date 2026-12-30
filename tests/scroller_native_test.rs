@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 #![cfg(feature = "gpui-test-support")]
 use gpui::{
     Bounds, MouseButton, ScrollDelta, ScrollEvent, ScrollSource, TestApp, TestAppWindow,

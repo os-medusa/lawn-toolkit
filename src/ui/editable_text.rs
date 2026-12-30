@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Editing operations from ui/editable_text.cpp. All positions are UTF-8 byte offsets.
 use icu_segmenter::{GraphemeClusterSegmenter, WordSegmenter};
 use std::ops::Range;

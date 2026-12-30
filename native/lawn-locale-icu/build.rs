@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: BSD-3-Clause
 fn main() {
     let icu = pkg_config::Config::new()
         .atleast_version("60")

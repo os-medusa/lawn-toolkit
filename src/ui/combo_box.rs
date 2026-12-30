@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Cutefish ComboBox and its GPUI edit field. The same menu implementation is
 //! used by the framed box, its editable variant and RowComboBox.
 use super::{

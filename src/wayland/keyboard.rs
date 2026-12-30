@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! The actual GPUI key and modifier events, after its keymap/compose/repeat processing.
 use crate::ui::event::{KeyEvent, native};
 use gpui::{AnyWindowHandle, App, KeyDownEvent, KeyUpEvent, Window};

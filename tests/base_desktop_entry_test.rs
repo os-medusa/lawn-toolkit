@@ -1,6 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
-
 use lawn_toolkit::base::desktop_entry::DesktopEntry as E;
 #[test]
 fn localization_visibility_and_actions() {

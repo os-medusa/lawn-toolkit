@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Same layout as Label, with an optional single-pixel second paint.
 use super::{
     geometry::{Color, RectF},

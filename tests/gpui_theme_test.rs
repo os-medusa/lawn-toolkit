@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: BSD-3-Clause
 #![cfg(feature = "gpui-test-support")]
 use gpui::{TestApp, rgb};
 use lawn_toolkit::ui::{self, color_id::ColorId, color_provider::ColorProvider, theme::Theme};

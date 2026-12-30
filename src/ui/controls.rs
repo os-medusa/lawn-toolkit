@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Real gpui-base controls and the Cutefish skins for them. Factories return
 //! the Base element itself: attach one callback, do not wrap it in another
 //! clickable element. Selection belongs to the view that renders the control.

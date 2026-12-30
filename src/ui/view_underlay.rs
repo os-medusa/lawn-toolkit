@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Source descriptions from ui/view_underlay.h. GPUI's public native primitives
 //! cannot execute custom per-view SkSL or read the pixels behind a subtree.
 use super::{

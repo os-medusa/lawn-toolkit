@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Native GPUI Fast view and platform text-input bridge for a single-line field.
 use super::{
     color_id::ColorId,

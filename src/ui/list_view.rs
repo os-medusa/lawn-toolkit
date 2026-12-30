@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! A uniform-height list with a recycled pool of row entities, translated from
 //! ui/list_view.cpp. ScrollView supplies native GPUI scrolling and overlays.
 use super::geometry::{Margins, RectF};

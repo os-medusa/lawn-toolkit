@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Read-only appearance settings from cutefish-services. The original service
 //! name and wire properties are intentionally unchanged.
 use super::theme::{Theme, accent};

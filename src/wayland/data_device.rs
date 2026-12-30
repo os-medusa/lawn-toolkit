@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! The clipboard and external-file drag adapters for GPUI's one native data device.
 use super::selection::{ClipboardError, ClipboardMode, MimeData, Selection};
 pub use crate::ui::drag::{

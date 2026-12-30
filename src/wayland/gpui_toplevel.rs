@@ -1,6 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
-
 //! Scoped protocol access to a known GPUI normal window. Never guesses the role of
 //! an arbitrary existing window or retains a raw pointer after its borrow ends.
 use super::{main_menu::MainMenuMirror, surface_extensions::SurfaceExtensions};

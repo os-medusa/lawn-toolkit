@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Logical text metrics and BCP-47 normalization from ui/text_context.cpp.
 //! GPUI retains ownership of its caches, font IDs, hinting and surfaces.
 pub fn pixel_size(logical: f64) -> f64 {

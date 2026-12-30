@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: BSD-3-Clause
 //! Native Wayland layer-shell + compositor blur. No additional renderer.
 //! Run: cargo run --features gallery --example native_blur_panel
 //! Exit with Ctrl+C in the launching terminal.

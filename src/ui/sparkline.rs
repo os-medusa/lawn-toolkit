@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: BSD-3-Clause
 //! Passive time-series plot built on gpui-base's numeric scale and line shape.
 //! Sampling, cadence, range and accessible summary belong to the caller.
 use super::{geometry::Color, theme::Theme};

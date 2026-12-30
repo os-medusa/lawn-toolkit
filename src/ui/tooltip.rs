@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: BSD-3-Clause
 //! Passive tooltip contents in the Lawn Dock style. The owning GPUI tooltip
 //! or native popup host retains all show/hide timing, focus and placement.
 use super::{label::Label, theme::Theme};

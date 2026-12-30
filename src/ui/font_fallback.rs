@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Ask the GPUI backend to shape a character and report its actual fallback,
 //! rather than running a competing Fontconfig/HarfBuzz selection pipeline.
 use gpui::{Font, FontId, TextRun, Window, px};

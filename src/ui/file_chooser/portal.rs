@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Native XDG Portal FileChooser and Request interfaces. Keep the low-level
 //! reply rather than ashpd's SelectedFiles, which omits current_filter and
 //! cannot return its Request handle until Response has arrived.

@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: BSD-3-Clause
 #![cfg(feature = "gpui-test-support")]
 use gpui::{Bounds, MouseButton, TestApp, WindowBounds, WindowOptions, point, px, size};
 use lawn_toolkit::ui::{

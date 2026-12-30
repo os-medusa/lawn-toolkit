@@ -1,6 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
-
 //! XML and bplist00 bundle metadata. Other scalar types are intentionally not decoded.
 use std::collections::BTreeMap;
 const MAX_DEPTH: usize = 64;

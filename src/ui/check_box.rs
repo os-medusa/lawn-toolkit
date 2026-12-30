@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Port of ui/check_box.{h,cpp}; radio controls live beside CheckBox upstream.
 use super::{
     geometry::SizeF,

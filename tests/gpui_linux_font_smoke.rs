@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Tests the Linux renderer's actual font machinery, not NoopTextSystem.
 #![cfg(all(target_os = "linux", feature = "gallery-capture"))]
 use gpui::{Context, IntoElement, Render, TestApp, Window, div, point, px};

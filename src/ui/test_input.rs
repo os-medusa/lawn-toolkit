@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Test-only adapters for GPUI TestAppWindow. No privileged compositor socket or
 //! mechanism for injecting input into other applications is installed.
 use super::{

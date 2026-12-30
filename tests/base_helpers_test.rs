@@ -1,6 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
-
 use lawn_toolkit::base::{
     auto_reset::*, byte_stream::*, command_line::*, elapsed_timer::*, hash::*, lru_cache::*,
     signal::*, strings::*, url, uuid::Uuid, weak_ptr::*,

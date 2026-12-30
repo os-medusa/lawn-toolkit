@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Registered frame clients and the refresh-coupled clock from Window and
 //! FrameClient. GPUI's native on_next_frame supplies frame demand on its side.
 use std::{

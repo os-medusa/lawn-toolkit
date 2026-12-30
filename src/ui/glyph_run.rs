@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Cluster geometry and whole-device placement from ui/glyph_run.cpp.
 //! Shaping, font fallback, the glyph atlas and colour emoji belong to GPUI.
 #[derive(Clone, Debug, PartialEq)]

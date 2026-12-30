@@ -1,6 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
-
 //! Ordered JSON objects, f64 numbers, null on a missing lookup. Native serde_json
 //! handles string escapes; the original's numeric, nesting and output rules differ.
 use std::ops::Index;

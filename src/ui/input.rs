@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: BSD-3-Clause
 //! Ordinary editors use gpui-base's actual state, editing actions and IME handler.
 //! Lawn supplies a presentation, not an additional editor or focus handle.
 //! Call `ui::init` before creating windows. See docs/base-inputs.md for secure fields.

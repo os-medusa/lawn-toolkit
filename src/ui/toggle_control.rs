@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Common state, layout and input from ui/toggle_control.{h,cpp}.
 use std::cell::{Cell, Ref, RefCell};
 use std::rc::Rc;

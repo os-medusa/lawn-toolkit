@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Document tab strip from ui/window_tab_bar.{h,cpp}. The application owns
 //! the documents: close, move, detach and rename are requests, not mutations.
 use super::{

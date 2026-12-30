@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Port of ui/painter. Device rounding is kept here, not delegated to layout.
 use super::geometry::{PointF, Rect, RectF};
 use kurbo::Affine;

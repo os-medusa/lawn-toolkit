@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Cutefish ui/scroller.cpp. Coordinates are positive toward the end of the
 //! content; timestamps are monotonic milliseconds (not frame intervals).
 use super::{

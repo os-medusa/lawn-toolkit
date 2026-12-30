@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: BSD-3-Clause
 //! Styled split-view constructors for new multi-pane Lawn views.
 //! gpui-base owns the layout, sizing state, hit band and drag. Lawn owns only
 //! the visible divider; the existing SidebarDivider API remains independent.

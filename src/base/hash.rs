@@ -1,6 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
-
 //! Incremental file/cache checksums. Digest algorithms use RustCrypto.
 use sha1::Digest;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! The geometry, colors, and scroll-dependent state of ui/header_backdrop.
 //! GPUI Fast 0.1.24 has no public sampler for the content drawn behind a
 //! sibling view; this module deliberately does not approximate one with tint,

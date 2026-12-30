@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 use lawn_toolkit::ui::{
     geometry::{PointF, RectF, SizeF},
     glyph_run::{FontMetrics, pixel_size_for_points},

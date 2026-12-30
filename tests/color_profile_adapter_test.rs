@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 use lawn_toolkit::ui::{bitmap::Bitmap, color_profile::SourceProfile, image::Image};
 #[test]
 fn display_p3_matches_upstream_srgb_reference_and_padding_remains() {

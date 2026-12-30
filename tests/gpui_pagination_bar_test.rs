@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: BSD-3-Clause
 #![cfg(feature = "gpui-test-support")]
 use gpui::{
     Bounds, Context, InteractiveElement, IntoElement, KeyDownEvent, KeyUpEvent, Keystroke,

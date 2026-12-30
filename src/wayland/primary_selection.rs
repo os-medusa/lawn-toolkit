@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! GPUI owns the primary-selection device and its focus/serial constraints.
 use super::selection::{ClipboardMode, Selection};
 use std::ops::Deref;

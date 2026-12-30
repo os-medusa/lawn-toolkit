@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 // GPUI Fast adaptation of the current theme and provider cache in
 // src/ui/theme.cpp and src/ui/color_provider.cpp.
 use super::{color_mixer::ColorMixerFunction, color_provider::ColorProvider, theme::Theme};

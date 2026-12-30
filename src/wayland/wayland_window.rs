@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! The original WaylandWindow's supported role is a host-owned GPUI window.
 //! Reuse its lifecycle, compositor frame scheduling and painting instead of
 //! constructing a second window, EGL surface or another connection.

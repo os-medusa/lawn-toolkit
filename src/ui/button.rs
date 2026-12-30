@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Retained label/event adapter for entity-backed toolkit hosts. New views use
 //! the Base-owned element returned by `ui::controls::button`.
 use super::{

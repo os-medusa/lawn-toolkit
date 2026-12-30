@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! The six original FastBlur weights; GPUI has no public sampled-element
 //! effect that can use this pyramid. No fabricated GPU result.
 pub fn fast_blur_weights(radius: f64) -> [f64; 6] {

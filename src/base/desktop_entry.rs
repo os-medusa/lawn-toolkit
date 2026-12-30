@@ -1,6 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
-
 //! Application desktop entries with session-language lookup.
 use std::collections::BTreeMap;
 type Values = BTreeMap<String, String>;

@@ -1,6 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
-
 //! The desktop INI dialect: UTF-16 escaped keys, Qt-style values, ordered groups,
 //! and write-on-drop with merge-on-sync. Untouched raw values remain bytes.
 use super::geometry::{Point, Size};

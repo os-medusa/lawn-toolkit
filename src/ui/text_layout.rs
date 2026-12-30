@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! App-facing paragraph API using GPUI's native glyph runs. The caller sets
 //! each line's own width and position; painting reuses what was shaped.
 pub use super::glyph_run::FontSpec;

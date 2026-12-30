@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! FastBlurredCopy's logical level and device-pixel sizing, independent of
 //! rendering. Exposing the original parameters does not implement capture.
 use super::{fast_blur_effect::fast_blur_weights, multi_effect_blur::texture_length};

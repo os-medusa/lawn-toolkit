@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Original vertical metrics from hhea/OS2/post and scalar horizontal
 //! advances from hmtx. This reads font data; GPUI remains the renderer.
 use super::{

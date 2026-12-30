@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! gettext domains, contextual/plural forms and named arguments from base/i18n.cpp.
 //! Public results own their UTF-8 strings; no pointer into a catalog escapes.
 use super::locale::Locale;

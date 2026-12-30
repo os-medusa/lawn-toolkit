@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Source material for a compositor-owned popup, not a replacement shader.
 //! A deferred GPUI popup has no separate configurable glass surface.
 use super::glass_material::GlassMaterial;

@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Nine-point sidebar edge. The host owns the width: apply Resized to the
 //! current layout and persist Finished. A double click finishes at the default.
 pub const WIDTH: f64 = 9.;

@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Port of the public Label text properties. Shaping and elision are provided
 //! by GPUI, not by a second implementation of the upstream Skia paragraph.
 //!

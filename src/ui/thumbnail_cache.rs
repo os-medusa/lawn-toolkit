@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! The same freedesktop PNG files and keys as Cutefish ThumbnailCache.
 use super::image::Image;
 use md5::{Digest, Md5};

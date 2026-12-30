@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! text-input-v3's 4000-byte surrounding text window. GPUI's platform handler
 //! takes arbitrary UTF-16 ranges; only a direct Wayland client needs to clip.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]

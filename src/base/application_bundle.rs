@@ -1,6 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
-
 //! Cutefish .app bundle metadata (no code from the bundle is executed).
 use super::{
     desktop_entry::DesktopEntry,

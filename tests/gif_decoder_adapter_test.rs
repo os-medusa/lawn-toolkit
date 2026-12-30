@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 use lawn_toolkit::ui::gif_decoder::GifDecoder;
 #[test]
 fn composited_frames_match_upstream_argb_and_rewind() {

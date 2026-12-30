@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: BSD-3-Clause
 //! Link related independent tests together to avoid dozens of copies of GPUI.
 #[path = "animated_image_test.rs"]
 mod animated_image_test;

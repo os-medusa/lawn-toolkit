@@ -1,6 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
-
 // Test inputs come from tests/base/{json,property_list,file,user_directory}_test.cpp.
 use lawn_toolkit::base::{
     file,

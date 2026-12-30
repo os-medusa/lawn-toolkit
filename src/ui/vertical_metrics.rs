@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! ui/text_context.cpp's metrics for a specific OpenType face. This is the
 //! application-facing measurement API, not GPUI's shaping or font renderer.
 use ttf_parser::{Face, Tag};

@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Minimal public libheif SONAME 1 ABI. Declarations checked against the
 //! upstream 1.20.2 and 1.23.7 public headers (heif_* API); no codec logic.
 use super::*;

@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Native GPUI path drops. Remote URLs and action negotiation are not exposed
 //! by the host ExternalPaths type, and are not synthesized.
 use crate::base::url::{from_local_file, parse_uri_list};

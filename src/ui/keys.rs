@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Symbolic xkb values used by the controls in ui/keys.h.
 pub const SPACE: u32 = 0x20;
 pub const BACK_SPACE: u32 = 0xff08;

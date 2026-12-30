@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Lawn paint and headless geometry for the Base Progress primitive.
 //! The native GPUI animation follows the app’s reduced-motion preference.
 //! BusyIndicator uses the bundled refresh glyph and GPUI’s SVG rotation.

@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: BSD-3-Clause
 //! A regular GPUI Fast Wayland consumer of the ported Lawn Toolkit controls.
 use gpui::{
     App, AppContext, AsyncApp, Bounds, Context, Entity, IntoElement, ParentElement, Render, Rgba,

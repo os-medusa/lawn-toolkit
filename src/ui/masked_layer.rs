@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Original image source/target geometry with a stock GPUI image and circular corners.
 //! No intermediate textures or custom coverage/sampling.
 use super::geometry::{RectF, SizeF};

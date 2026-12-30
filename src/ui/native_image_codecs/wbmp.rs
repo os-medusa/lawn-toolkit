@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! WBMP type 0 only. The optional system ImageMagick decoder replaces
 //! Skia's delegated WBMP reader, not its drawing or other format decoders.
 //! ABI verified against ImageMagick 7.1.1-43 public headers and source.

@@ -1,6 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
-
 //! Installed desktop entries and application bundles. The UI owns an Rc, scanning runs on the worker pool.
 use super::{
     application_bundle as bundle,

@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: BSD-3-Clause
 //! Bridge Base's post-release editor menu callback to the existing Lawn Menu.
 //! It owns popup focus/placement/dismissal; the editor keeps text ownership.
 use super::*;

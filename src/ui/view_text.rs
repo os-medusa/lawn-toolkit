@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Bind the focused Cutefish view to an existing native GPUI editor. The
 //! editor, not this bridge, owns the text, preedit, replacement and selection.
 use super::*;

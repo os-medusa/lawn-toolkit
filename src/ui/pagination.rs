@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: BSD-3-Clause
 //! Compact pagination for application-controlled page state.
 //! gpui-base owns the page calculation, requests, landmark and activation.
 //! Lawn supplies the presentation and localized labels only.

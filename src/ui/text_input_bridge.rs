@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Adapt the hints in ui/event.h without inventing keyboard modes or rewriting text.
 use super::event::*;
 #[derive(Clone, Debug, PartialEq, Eq)]

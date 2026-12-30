@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Common decode requests for files and in-memory data.
 use super::image::Image;
 use crate::base::geometry::Size;

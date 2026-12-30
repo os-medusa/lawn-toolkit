@@ -1,6 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
-
 use super::{
     color_id::ColorId,
     color_mixer::{ColorMixer, ColorRecipe, darker, lighter, with_alpha},

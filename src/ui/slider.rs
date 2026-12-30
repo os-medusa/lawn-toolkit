@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Horizontal slider from Cutefish Toolkit's ui/slider.{h,cpp}.
 //!
 //! Native GPUI quads and box shadows draw the handle; the original intermediate

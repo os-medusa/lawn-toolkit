@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 use lawn_toolkit::ui::dated_icon::*;
 const S: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100"><rect width="100" height="100" fill="white"/><rect id="weekday" x="5" y="10" width="90" height="20" fill="red"/><rect id="day" x="10" y="50" width="80" height="26" fill="blue"/><rect id="day-alone" x="20" y="27" width="60" height="45" fill="green"/></svg>"##;
 #[test]
