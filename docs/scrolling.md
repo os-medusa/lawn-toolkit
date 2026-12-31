@@ -169,12 +169,34 @@ desktop session.
 ```sh
 cargo test --locked --no-default-features --test model_suite scroller_test::
 cargo test --locked --features gpui-test-support --test gpui_suite scroller_native_test:: -- --test-threads=1
-# Run from Toolkit checkout after preparing its default deps directory;
-# keep build artifacts out of the prepared source tree.
-CARGO_TARGET_DIR="$PWD/target/gpui-wayland-scroll" cargo test --locked \
-    --manifest-path deps/gpui-fast-linux/Cargo.toml --no-default-features \
-    --features wayland wire_finger_diagonal_axis_stop_source_order_and_cancel
+# Run the unchanged protocol module and its embedded test in isolation,
+# after preparing the checksum-verified GPUI Linux crate above.
+backend="$PWD/deps/gpui-fast-linux"
+fixture="$(mktemp -d)"
+mkdir -p "$fixture/src"
+cp "$backend/src/fast/wayland_finger.rs" "$fixture/src/lib.rs"
+cp "$backend/Cargo.lock" "$fixture/Cargo.lock"
+cat > "$fixture/Cargo.toml" <<'TOML'
+[package]
+name = "lawn-wayland-wire-check"
+version = "0.0.0"
+edition = "2024"
+publish = false
+[dependencies]
+wayland-client = "=0.31.15"
+TOML
+CARGO_TARGET_DIR="$PWD/target/gpui-wayland-scroll" cargo test \
+    --manifest-path "$fixture/Cargo.toml" wire_finger_diagonal_axis_stop_source_order_and_cancel
 ```
+
+The isolated command passed on the exact 0.1.24 patched module (SHA256
+`6c773bbbd24fa93ccfa6469e850518bd1d57a1e3ec5f401f6b872a4947cd3993`)
+and `wayland-client 0.31.15`. The full standalone GPUI Linux crate test
+command is not a prerequisite: its own unrelated platform-side test code
+currently fails to compile with the minimal Wayland feature set (missing
+GPUI test-support APIs and async-io). This isolated protocol test proves
+the exact module's socket event handling, not full backend integration or
+a physical touchpad qualification.
 
 No external GPUI repository, compositor, or application is changed by this work.
 
