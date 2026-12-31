@@ -161,6 +161,8 @@ pub mod embedded_host;
 mod embedded_platform_window;
 pub mod embedded_window;
 pub mod frame_client;
+#[cfg(feature = "native-frame-presentation")]
+pub mod frame_presentation;
 pub mod frame_submission;
 pub mod gtk_icon_cache;
 pub mod icon_loader;
