@@ -25,15 +25,21 @@ test window.
 
 The native viewport now feeds pointer wheel and precise touchpad input into the
 Rust port of `ui/scroller.cpp` rather than using GPUI's wheel policy as well.
-An ordinary consumed gesture stays with its first viewport; an unsupported
-axis bubbles to its parent. A paged viewport reserves the precise stream from
+An explicitly started and consumed precise gesture stays with its first
+viewport until a real Ended or Cancelled event; an unsupported axis bubbles
+to its parent. An unphased continuous Moved delta is applied once, bounded
+and hit-tested at its current position, without synthetic inertia, elastic
+overshoot or retained stream ownership. A paged viewport reserves the precise stream from
 its first sample so the direction threshold does not also move its parent. The original 5 ms resampling delay, bounded prediction,
 least-squares flick velocity, exponential coast, split edge-crossing and spring,
 elastic resistance, paging threshold, page-snap timing and interruption rules
 are preserved. `set_elastic(false)` disables overshoot; `set_paged(true)`
 enables viewport-sized snapping for a precise pointer gesture. A paged view
 does not consume ordinary wheel notches. Use `moving()` to inspect a gesture
-or coast. A wheel notch moves three 15 px lines, with 120 ms of bar activity.
+or coast. A GPUI line is 15 logical pixels; the Linux backend already sends
+three lines per physical wheel notch, so a notch moves 45 px, not 135.
+Fractional lines are preserved and Shift accepts a backend-provided horizontal
+delta without redirecting it a second time. Wheel bar activity expires after 120 ms.
 
 GPUI owns layout, hit testing, clipping, frames, pointer/touch dispatch, and
 the bounded `ScrollHandle`. During prepaint its native subtree offset applies
@@ -112,7 +118,11 @@ axis values by three, sends only `ScrollEvent { touch_phase: Moved, ... }`
 and ignores `wl_pointer.axis_stop`. Without an actual stop, a precision
 gesture cannot reliably release into the pager's snap. Unit tests that
 construct an Ended event do not establish that the stock Wayland backend can
-deliver one. We do **not** infer finger release from inactivity.
+deliver one. We do **not** infer finger release from inactivity. Ordinary
+viewports now handle stock Moved-only deltas without trapping the first
+viewport or stranding an elastic overscroll. The stock backend still
+amplifies hardware finger deltas; only the backend patch below restores
+actual logical finger amounts and full lifecycle/kinetics.
 
 A narrow, version-pinned [compatibility patch](../patches/gpui-fast-linux-0.1.24-wayland-scroll.patch)
 restores precise Finger deltas and the native lifecycle at wl_pointer.frame,

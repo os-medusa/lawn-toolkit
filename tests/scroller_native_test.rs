@@ -59,11 +59,11 @@ fn send(w: &mut TestAppWindow<Host>, delta: ScrollDelta, phase: TouchPhase, sour
     });
     w.draw();
 }
-fn finger(w: &mut TestAppWindow<Host>, y: f32) {
+fn finger(w: &mut TestAppWindow<Host>, y: f32, phase: TouchPhase) {
     send(
         w,
         ScrollDelta::Pixels(point(px(0.), px(y))),
-        TouchPhase::Moved,
+        phase,
         ScrollSource::Pointer,
     )
 }
@@ -90,7 +90,7 @@ fn native_wheel_is_45_pixels_once_and_touch_momentum_is_not_multiplied() {
     let mut w = fixture(&mut a);
     send(
         &mut w,
-        ScrollDelta::Lines(point(0., -1.)),
+        ScrollDelta::Lines(point(0., -3.)),
         TouchPhase::Moved,
         ScrollSource::Pointer,
     );
@@ -111,7 +111,7 @@ fn native_wheel_is_45_pixels_once_and_touch_momentum_is_not_multiplied() {
 fn native_rubber_band_moves_content_and_hitboxes_without_mutating_scroll_extents() {
     let mut a = TestApp::new();
     let mut w = fixture(&mut a);
-    finger(&mut w, 50.);
+    finger(&mut w, 50., TouchPhase::Started);
     let expected = -50_f64 * 0.55 / (1. + 50. * 0.55 / 100.);
     assert!(
         (pos(&w) - expected).abs() < 1e-8,
@@ -162,9 +162,17 @@ fn native_pager_releases_to_a_viewport_page() {
 fn external_handle_and_programmatic_jump_cancel_the_coast() {
     let mut a = TestApp::new();
     let mut w = fixture(&mut a);
-    for _ in 0..3 {
+    for i in 0..3 {
         a.advance_clock(Duration::from_millis(16));
-        finger(&mut w, -10.);
+        finger(
+            &mut w,
+            -10.,
+            if i == 0 {
+                TouchPhase::Started
+            } else {
+                TouchPhase::Moved
+            },
+        );
     }
     lift(&mut w);
     a.advance_clock(Duration::from_millis(62));
@@ -256,7 +264,13 @@ fn two(a: &mut TestApp, nested: bool) -> TestAppWindow<Two> {
 fn native_gesture_keeps_its_first_view_after_pointer_crosses_into_sibling() {
     let mut a = TestApp::new();
     let mut w = two(&mut a, false);
-    w.simulate_scroll(point(px(30.), px(30.)), point(px(0.), px(-10.)));
+    w.simulate_event(ScrollEvent {
+        position: point(px(30.), px(30.)),
+        delta: ScrollDelta::Pixels(point(px(0.), px(-10.))),
+        touch_phase: TouchPhase::Started,
+        source: ScrollSource::Pointer,
+        modifiers: Default::default(),
+    });
     w.draw();
     a.advance_clock(Duration::from_millis(16));
     w.simulate_scroll(point(px(150.), px(30.)), point(px(0.), px(-10.)));
@@ -283,9 +297,17 @@ fn a_rejected_axis_reaches_its_native_parent_only_once() {
 fn keyboard_press_stops_a_coast_in_its_native_window() {
     let mut a = TestApp::new();
     let mut w = fixture(&mut a);
-    for _ in 0..3 {
+    for i in 0..3 {
         a.advance_clock(Duration::from_millis(16));
-        finger(&mut w, -10.);
+        finger(
+            &mut w,
+            -10.,
+            if i == 0 {
+                TouchPhase::Started
+            } else {
+                TouchPhase::Moved
+            },
+        );
     }
     lift(&mut w);
     a.advance_clock(Duration::from_millis(60));
@@ -474,4 +496,135 @@ fn unphased_continuous_input_cannot_strand_a_native_pager() {
     pointer_scroll(&mut w, -120., 0., TouchPhase::Moved);
     assert_eq!(w.read(|v, _| v.scroll.page_progress().x), 0.);
     assert!(!w.read(|v, _| v.scroll.moving()));
+}
+
+#[test]
+fn regression_wayland_lines_are_already_line_units() {
+    let mut app = TestApp::new();
+    let mut w = fixture(&mut app);
+    // The stock Linux Wayland backend emits Lines(-3) for one physical
+    // value120 notch. The Toolkit line height is 15 logical pixels.
+    send(
+        &mut w,
+        ScrollDelta::Lines(point(0., -3.)),
+        TouchPhase::Moved,
+        ScrollSource::Pointer,
+    );
+    assert_eq!(pos(&w), 45.);
+    send(
+        &mut w,
+        ScrollDelta::Lines(point(0., -0.5)),
+        TouchPhase::Moved,
+        ScrollSource::Pointer,
+    );
+    assert_eq!(pos(&w), 52.5);
+    send(
+        &mut w,
+        ScrollDelta::Lines(point(0., -0.01)),
+        TouchPhase::Moved,
+        ScrollSource::Pointer,
+    );
+    assert!((pos(&w) - 52.65).abs() < 1e-5);
+    let raw = lawn_toolkit::ui::event::native::scroll(
+        &ScrollEvent {
+            position: point(px(30.), px(30.)),
+            delta: ScrollDelta::Lines(point(0., -3.)),
+            touch_phase: TouchPhase::Moved,
+            source: ScrollSource::Pointer,
+            modifiers: Default::default(),
+        },
+        15.,
+        lawn_toolkit::ui::geometry::SizeF {
+            width: 200.,
+            height: 100.,
+        },
+    );
+    assert_eq!((raw.delta_y, raw.value120_y), (45., 120));
+}
+
+#[test]
+fn regression_wayland_shifted_wheel_keeps_already_horizontal_delta() {
+    let mut app = TestApp::new();
+    let mut w = two(&mut app, true);
+    w.simulate_event(ScrollEvent {
+        position: point(px(30.), px(30.)),
+        delta: ScrollDelta::Lines(point(-3., 0.)),
+        touch_phase: TouchPhase::Moved,
+        source: ScrollSource::Pointer,
+        modifiers: gpui::Modifiers {
+            shift: true,
+            ..Default::default()
+        },
+    });
+    w.draw();
+    assert_eq!(
+        w.read(|v, _| (v.left.scroll_position().y, v.right.scroll_position().x)),
+        (0., 45.)
+    );
+}
+
+#[test]
+fn regression_unphased_pointer_stream_does_not_pin_first_viewport() {
+    let mut app = TestApp::new();
+    let mut w = two(&mut app, false);
+    // Exactly the Moved-only sequence produced by stock Wayland continuous input.
+    w.simulate_scroll(point(px(30.), px(30.)), point(px(0.), px(-10.)));
+    w.draw();
+    app.advance_clock(Duration::from_millis(1000));
+    w.simulate_scroll(point(px(150.), px(30.)), point(px(0.), px(-10.)));
+    w.draw();
+    app.advance_clock(Duration::from_millis(200));
+    w.draw();
+    assert_eq!(
+        w.read(|v, _| (v.left.scroll_position().y, v.right.scroll_position().y)),
+        (10., 10.)
+    );
+    assert!(w.read(|v, _| !v.left.moving() && !v.right.moving()));
+}
+
+#[test]
+fn regression_unphased_pointer_never_strands_elastic_overshoot() {
+    let mut app = TestApp::new();
+    let mut w = fixture(&mut app);
+    send(
+        &mut w,
+        ScrollDelta::Pixels(point(px(0.), px(50.))),
+        TouchPhase::Moved,
+        ScrollSource::Pointer,
+    );
+    app.advance_clock(Duration::from_secs(1));
+    next(&mut w);
+    assert_eq!(pos(&w), 0.);
+    assert!(!w.read(|v, _| v.scroll.moving()));
+}
+
+#[test]
+fn phased_zero_start_can_claim_later_and_ended_releases_the_owner() {
+    let mut app = TestApp::new();
+    let mut w = two(&mut app, false);
+    let send = |w: &mut TestAppWindow<Two>, x, y, phase| {
+        w.simulate_event(ScrollEvent {
+            position: point(px(x), px(30.)),
+            delta: ScrollDelta::Pixels(point(px(0.), px(y))),
+            touch_phase: phase,
+            source: ScrollSource::Pointer,
+            modifiers: Default::default(),
+        });
+        w.draw();
+    };
+    send(&mut w, 30., 0., TouchPhase::Started);
+    app.advance_clock(Duration::from_millis(16));
+    send(&mut w, 30., -8., TouchPhase::Moved);
+    app.advance_clock(Duration::from_millis(16));
+    send(&mut w, 150., -8., TouchPhase::Moved);
+    app.advance_clock(Duration::from_millis(5));
+    w.draw();
+    assert!(w.read(|v, _| v.left.scroll_position().y >= 8.));
+    assert_eq!(w.read(|v, _| v.right.scroll_position().y), 0.);
+    send(&mut w, 150., 0., TouchPhase::Ended);
+    app.advance_clock(Duration::from_secs(1));
+    w.update(|_, window, cx| window.simulate_next_frame(cx));
+    w.draw();
+    send(&mut w, 150., -7., TouchPhase::Moved);
+    assert_eq!(w.read(|v, _| v.right.scroll_position().y), 7.);
 }

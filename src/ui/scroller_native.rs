@@ -18,7 +18,12 @@ use std::{
 };
 type Shared = Rc<RefCell<Motion>>;
 #[derive(Default)]
-struct GestureTargets(std::collections::HashMap<WindowId, std::rc::Weak<RefCell<Motion>>>);
+struct GestureTargets {
+    owners: std::collections::HashMap<WindowId, std::rc::Weak<RefCell<Motion>>>,
+    // Only a real Started establishes a native finger sequence. A zero
+    // delta start also matters; ownership may be claimed on later movement.
+    phased: std::collections::HashSet<WindowId>,
+}
 impl gpui::Global for GestureTargets {}
 enum GestureTarget {
     Live(Shared),
@@ -30,8 +35,10 @@ fn target(w: &Window, cx: &mut App) -> Option<GestureTarget> {
     // A hidden/dropped widget must not hand its ongoing stream to a sibling.
     let windows = cx.windows();
     let t = cx.default_global::<GestureTargets>();
-    t.0.retain(|id, _| *id == win || windows.iter().any(|w| w.window_id() == *id));
-    t.0.get(&win).map(|weak| {
+    let live = |id: &WindowId| *id == win || windows.iter().any(|w| w.window_id() == *id);
+    t.owners.retain(|id, _| live(id));
+    t.phased.retain(live);
+    t.owners.get(&win).map(|weak| {
         weak.upgrade()
             .filter(|m| {
                 let motion = m.borrow();
@@ -51,17 +58,27 @@ pub(crate) fn dispatch(
     w: &mut Window,
     cx: &mut App,
 ) -> bool {
-    let taken = m.borrow_mut().scroll(e, h, dir, w, cx);
-    if taken
-        && precise(e)
-        && !matches!(
+    let win = w.window_handle().window_id();
+    let phased = if precise(e) {
+        let targets = cx.default_global::<GestureTargets>();
+        if e.touch_phase == gpui::TouchPhase::Started {
+            targets.phased.insert(win);
+        }
+        targets.phased.contains(&win)
+    } else {
+        false
+    };
+    let taken = m.borrow_mut().scroll(e, h, dir, phased, w, cx);
+    if precise(e) {
+        let targets = cx.default_global::<GestureTargets>();
+        if matches!(
             e.touch_phase,
             gpui::TouchPhase::Ended | gpui::TouchPhase::Cancelled
-        )
-    {
-        cx.default_global::<GestureTargets>()
-            .0
-            .insert(w.window_handle().window_id(), Rc::downgrade(m));
+        ) {
+            targets.phased.remove(&win);
+        } else if taken && phased {
+            targets.owners.insert(win, Rc::downgrade(m));
+        }
     }
     taken
 }
@@ -199,6 +216,7 @@ impl Motion {
         e: &gpui::ScrollEvent,
         h: &ScrollHandle,
         dir: (bool, bool),
+        phased: bool,
         w: &mut Window,
         cx: &mut App,
     ) -> bool {
@@ -214,7 +232,10 @@ impl Motion {
         );
         let now = self.now(cx);
         let pointer = precise(e);
-        let paged = pointer && self.model.accepts_paging();
+        let paged = pointer && phased && self.model.accepts_paging();
+        if pointer && !phased && (self.model.paged() || e.touch_phase != gpui::TouchPhase::Moved) {
+            return false;
+        }
         if pointer && self.model.paged() {
             if e.touch_phase == gpui::TouchPhase::Started {
                 self.paged_stream = paged;
@@ -234,7 +255,13 @@ impl Motion {
             let was = self.model.is_active() || paged;
             self.retire(h);
             was
-        } else if e.source == ScrollSource::Touch || matches!(e.delta, ScrollDelta::Pages(_)) {
+        } else if (pointer && !phased)
+            || e.source == ScrollSource::Touch
+            || matches!(e.delta, ScrollDelta::Pages(_))
+        {
+            // Stock backends can emit standalone Moved without a matching
+            // start or end. Apply the delta once, bounded, without claiming
+            // a stream or inventing inertia/elastic release.
             // GPUI already synthesizes every touchscreen momentum delta. Applying a
             // second flick to those events would double the distance travelled.
             // No distinct touchscreen finger-release/momentum phase in
@@ -259,6 +286,15 @@ impl Motion {
             };
             self.model.view_moved(to);
             to != p
+        } else if matches!(e.delta, ScrollDelta::Lines(_)) {
+            self.model.native_wheel(
+                PointF {
+                    x: ev.delta_x,
+                    y: ev.delta_y,
+                },
+                now,
+                ev.modifiers,
+            )
         } else {
             if pointer && e.touch_phase == gpui::TouchPhase::Started {
                 self.model.begin_input();
@@ -417,7 +453,7 @@ impl Element for ElasticContent {
             // Only remove this viewport's own local stream. A sibling may
             // already have received a newer native Started event.
             let targets = cx.default_global::<GestureTargets>();
-            for owner in targets.0.values_mut() {
+            for owner in targets.owners.values_mut() {
                 if owner
                     .upgrade()
                     .is_some_and(|owner| Rc::ptr_eq(&owner, &self.motion))
@@ -509,6 +545,11 @@ impl Element for ElasticContent {
             }
             let target = target(w, cx);
             if e.touch_phase == gpui::TouchPhase::Started {
+                // Capture happens before the new stream is offered to a
+                // viewport in bubble dispatch.
+                cx.default_global::<GestureTargets>()
+                    .phased
+                    .remove(&w.window_handle().window_id());
                 let remove = match target {
                     Some(GestureTarget::Live(owned)) if Rc::ptr_eq(&mc, &owned) => {
                         owned.borrow_mut().retire(&hc);
@@ -520,7 +561,7 @@ impl Element for ElasticContent {
                 };
                 if remove {
                     cx.default_global::<GestureTargets>()
-                        .0
+                        .owners
                         .remove(&w.window_handle().window_id());
                 }
                 return;
@@ -533,19 +574,25 @@ impl Element for ElasticContent {
                         e.touch_phase,
                         gpui::TouchPhase::Ended | gpui::TouchPhase::Cancelled
                     ) {
-                        cx.default_global::<GestureTargets>()
-                            .0
-                            .remove(&w.window_handle().window_id());
+                        let targets = cx.default_global::<GestureTargets>();
+                        let win = w.window_handle().window_id();
+                        targets.owners.remove(&win);
+                        targets.phased.remove(&win);
                     }
                     if let GestureTarget::Live(owned) = target {
-                        owned.borrow_mut().scroll(e, &hc, dir, w, cx);
+                        owned.borrow_mut().scroll(e, &hc, dir, true, w, cx);
                     }
                     cx.stop_propagation();
                 }
-            } else if !matches!(
+            } else if matches!(
                 e.touch_phase,
                 gpui::TouchPhase::Ended | gpui::TouchPhase::Cancelled
             ) {
+                // No viewport consumed this started sequence.
+                cx.default_global::<GestureTargets>()
+                    .phased
+                    .remove(&w.window_handle().window_id());
+            } else {
                 let mut m = mc.borrow_mut();
                 if m.model.is_active() {
                     let now = m.now(cx);

@@ -305,3 +305,15 @@ fn geometry_change_retires_old_page_animation_and_keeps_page_number() {
     s.set_axes(Axis::for_pages(200., 1), Axis::default());
     assert_eq!(s.position(), p(0., 0.));
 }
+
+#[test]
+fn regression_shifted_wheel_keeps_pre_redirected_horizontal_input() {
+    let mut s = scene(0., 500.);
+    let e = ScrollEvent {
+        value120_x: 120,
+        modifiers: SHIFT_MODIFIER,
+        ..Default::default()
+    };
+    assert!(s.handle_scroll(&e, 1000., 1000.));
+    assert_eq!(s.position(), p(45., 500.));
+}

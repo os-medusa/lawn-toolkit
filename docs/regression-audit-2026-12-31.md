@@ -79,3 +79,57 @@ suite in a disposable copy with Cargo's
 `--config 'patch.crates-io.gpui-fast.path="/absolute/path/to/patched-crate"'`
 override (omit `--locked` in that copy because the temporary lockfile
 records the path). This is not a production dependency change.
+
+## Follow-up: scroll input and gesture lifetime
+
+The shipped Settings source at
+`5b159c5f843d50af910a622ecc28854f0fa0c24f` uses two retained Toolkit
+ScrollViews and a stock GPUI Fast Linux 0.1.24 registry dependency (Toolkit
+pin `edbce85d17a9bae34b53ed2b3a364877daac7b46`). Static inspection of the
+checksum-verified backend shows `SCROLL_LINES=3.0` and per-notch
+`ScrollDelta::Lines` values already multiplied by that constant. It also
+multiplies continuous values by 3 and dispatches them as Moved without
+Started/Ended. These paths were reproduced at the native GPUI event boundary:
+
+| Failure | Before | After |
+| --- | --- | --- |
+| One Wayland wheel notch | 135 px | 45 px |
+| Already Shift-redirected horizontal notch | 0 px | 45 px |
+| Two independent Moved events, first over left viewport, second over right | positions (20, 0) | positions (10, 10) |
+| Outward unphased delta at top, one second later | −21.5686 px stranded | 0 px, idle |
+
+The raw value120 Scroller also dropped a pre-redirected horizontal Shift
+event. Fixes preserve the raw original model contract, translate GPUI lines
+without a second notch multiplier (including fractional lines), and distinguish
+an explicitly started native sequence from standalone Moved deltas. An
+unphased event is applied once, bounded at its current viewport, and cannot
+claim a lasting gesture or generate invented momentum. Real phased sequences
+still retain their first owner, resample, coast and snap. The additional
+zero-delta-start test verifies that a later sample can claim a sequence and
+that a real Ended releases it.
+
+The existing version-pinned GPUI **Linux** patch remains necessary to obtain
+physical Wayland finger phases and correct (not 3x amplified) hardware pixel
+deltas. Toolkit must not guess an inactivity timeout or divide events by
+three: only the backend knows their origin. Settings and Launcher currently
+resolve the stock Linux crate; Panel/Dock have their own path-patched GPUI
+Linux dependencies. Downstream pin updates and live hardware qualification
+are separate from these Toolkit tests.
+
+Method: original backend source/locks, red-green GPUI TestApp regressions,
+the systematic-debugging, GPUI events/testing and verification-before-
+completion guidance. No live session or downstream application was changed.
+
+Follow-up verification (Rust 1.101.0, same pinned dependency cohort):
+
+- No-default-features: **288 passed**, 0 failed, 2 ignored.
+- Stock GPUI: **455 passed**, 1 failed (the already known upstream Button
+  pairing issue), 2 ignored. All 17 native Scroller tests pass.
+- The same sources and tests with the isolated GPUI pointer-pairing patch:
+  **456 passed**, 0 failed, 2 ignored (153 GPUI integration tests).
+
+All four new native reproduction tests and the raw Shift-wheel model test
+failed before the changes and passed after them. The explicit zero-delta
+start/ended ownership case and fractional line/normalized value120 checks
+also passed. No disabled test, changed production dependency, or runtime
+hardware claim.

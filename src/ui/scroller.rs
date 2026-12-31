@@ -530,13 +530,24 @@ impl Scroller {
         }
         self.delta(p(-e.delta_x, -e.delta_y), time, now, false, e.modifiers)
     }
+    /// GPUI line deltas are already converted to logical pixels by the
+    /// native adapter, unlike an original raw value120 event.
+    #[cfg(feature = "gpui-fast")]
+    pub(crate) fn native_wheel(&mut self, delta: PointF, now: f64, modifiers: u32) -> bool {
+        self.expire_wheel(now);
+        if self.paged {
+            return false;
+        }
+        self.delta(p(-delta.x, -delta.y), now, now, true, modifiers)
+    }
     fn delta(&mut self, mut d: PointF, time: f64, now: f64, wheel: bool, mods: u32) -> bool {
         let x = self.target.horizontal;
         let y = self.target.vertical;
         if wheel {
             self.cancel(true);
             if mods & SHIFT_MODIFIER != 0 || (!y.enabled && x.enabled && d.x == 0.) {
-                d.x = d.y;
+                // GPUI may already have redirected vertical input to x.
+                d.x += d.y;
                 d.y = 0.
             }
             if mods & CONTROL_MODIFIER != 0 {

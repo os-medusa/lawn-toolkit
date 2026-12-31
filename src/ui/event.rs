@@ -276,7 +276,8 @@ pub mod native {
                     x: (p.x * line).into(),
                     y: (p.y * line).into(),
                 },
-                [(-120. * p.x).round() as i32, (-120. * p.y).round() as i32],
+                // GPUI Linux maps one 120-unit notch to three logical lines.
+                [(-40. * p.x).round() as i32, (-40. * p.y).round() as i32],
             ),
             gpui::ScrollDelta::Pages(p) => (
                 PointF {

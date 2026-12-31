@@ -29,8 +29,8 @@ impl TestInput {
     pub fn scroll<V: Render>(w: &mut TestAppWindow<V>, p: PointF, e: &ScrollEvent) {
         let delta = if !e.precise && (e.value120_x != 0 || e.value120_y != 0) {
             gpui::ScrollDelta::Lines(gpui::point(
-                -e.value120_x as f32 / 120.,
-                -e.value120_y as f32 / 120.,
+                -e.value120_x as f32 / 40.,
+                -e.value120_y as f32 / 40.,
             ))
         } else {
             gpui::ScrollDelta::Pixels(
