@@ -12,7 +12,7 @@ import tomllib
 import urllib.request
 
 # Runtime source: GPUI Fast v0.1.24 (b1e7ad51e41173c6a7919c71bf0c7179395629e1)
-# plus Lawn presentation changes through f4e5cd29d3fe110f8aa6d8a0cd2d72f2aec02a38.
+# plus Lawn presentation changes through 8d506362f2172fcc49b4d5fb2e6be0395173c8b2.
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = "0.1.24"
 CRATES = ("gpui-fast", "gpui-fast-linux", "gpui-fast-wgpu")
