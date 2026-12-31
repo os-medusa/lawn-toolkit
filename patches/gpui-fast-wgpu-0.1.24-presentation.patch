@@ -1,17 +1,28 @@
---- a/src/wgpu_renderer.rs
-+++ b/src/wgpu_renderer.rs
-@@ -1155,7 +1155,24 @@
-         self.max_texture_size
-     }
- 
+--- a/src/fast/mod.rs
++++ b/src/fast/mod.rs
+@@ -19,6 +19,7 @@
+ pub(crate) mod layers;
+ pub(crate) mod limits;
+ pub(crate) mod pass_state;
++pub(crate) mod presentation;
+ pub(crate) mod rounded_clip;
+ pub(crate) mod surface_config;
+ pub(crate) mod surface_format;
+--- /dev/null
++++ b/src/fast/presentation.rs
+@@ -0,0 +1,34 @@
++use crate::wgpu_renderer::{RendererState, WgpuRenderer};
++use gpui::Scene;
++
++impl WgpuRenderer {
++    pub fn draw(&mut self, scene: &Scene) -> bool {
++        self.draw_fast(scene, || {})
++    }
++
 +    /// On a Wayland surface, Vulkan WSI issues the buffer commit during the
 +    /// present call. Do not assume that ordering for an unverified backend.
 +    pub fn supports_wayland_presentation_feedback(&self) -> bool {
 +        matches!(&self.state, RendererState::Ready { core, .. } if core.adapter_info.backend == wgpu::Backend::Vulkan)
-+    }
-+
-     pub fn draw(&mut self, scene: &Scene) -> bool {
-+        self.draw_with_before_present(scene, || {})
 +    }
 +
 +    /// Run `before_present` after a frame is rendered and immediately before the
@@ -22,14 +33,44 @@
 +        scene: &Scene,
 +        before_present: impl FnOnce(),
 +    ) -> bool {
++        self.draw_fast(scene, before_present)
++    }
++}
++
++pub(crate) fn present(
++    queue: &wgpu::Queue,
++    frame: wgpu::SurfaceTexture,
++    before_present: impl FnOnce(),
++) {
++    before_present();
++    queue.present(frame);
++}
+--- a/src/wgpu_renderer.rs
++++ b/src/wgpu_renderer.rs
+@@ -226,7 +226,7 @@
+     is_bgr: bool,
+     dual_source_blending: bool,
+     transient_attachments: bool,
+-    adapter_info: wgpu::AdapterInfo,
++    pub(crate) adapter_info: wgpu::AdapterInfo,
+     depth_texture: Option<DepthTexture>,
+     pub(crate) target_format: wgpu::TextureFormat, // read by crate::fast::frame
+     max_texture_size: u32,
+@@ -1155,7 +1155,7 @@
+         self.max_texture_size
+     }
+ 
+-    pub fn draw(&mut self, scene: &Scene) -> bool {
++    pub(crate) fn draw_fast(&mut self, scene: &Scene, fast_before_present: impl FnOnce()) -> bool {
          #[cfg(target_family = "wasm")]
          if self.device_lost() {
              if matches!(self.state, RendererState::Ready { .. }) {
-@@ -1238,6 +1255,7 @@
+@@ -1238,7 +1238,7 @@
              return false;
          }
  
-+        before_present();
-         core.resources.queue.present(frame);
+-        core.resources.queue.present(frame);
++        crate::fast::presentation::present(&core.resources.queue, frame, fast_before_present);
          #[cfg(not(target_family = "wasm"))]
          if core.atlas.take_dropped_textures() {
+             core.atlas.schedule_reclaim_poll();

@@ -28,7 +28,7 @@
          drop(composition_ref);
          drop(state);
 -        window.draw(scene.scene());
-+        window.draw_scene(scene.scene(), request);
++        crate::fast::wayland_presentation::draw_scene(window, scene.scene(), request);
          return;
      };
  
@@ -39,64 +39,268 @@
 -    window.draw(base_scene.as_scene());
 +    // A root receipt cannot attest content on independent child surfaces.
 +    // Preserve split rendering; do not credit the whole composition to its root.
-+    window.draw_scene(base_scene.as_scene(), None);
++    crate::fast::wayland_presentation::draw_scene(window, base_scene.as_scene(), None);
 +    if let Some(request) = request {
 +        request.complete(gpui::FramePresentationOutcome::Unavailable);
 +    }
  }
  
  /// `PlatformWindow::enable_window_composition`: composition needs
---- a/src/linux/wayland.rs
-+++ b/src/linux/wayland.rs
-@@ -4,6 +4,7 @@
- mod cursor;
- mod display;
- mod popup;
-+mod presentation;
- mod serial;
- pub(crate) mod window;
- 
---- a/src/linux/wayland/client.rs
-+++ b/src/linux/wayland/client.rs
-@@ -48,6 +48,7 @@
- use wayland_protocols::wp::pointer_gestures::zv1::client::{
-     zwp_pointer_gesture_pinch_v1, zwp_pointer_gestures_v1,
- };
+--- a/src/fast/mod.rs
++++ b/src/fast/mod.rs
+@@ -15,4 +15,6 @@
+ pub(crate) mod wayland_connection;
+ #[cfg(feature = "wayland")]
++pub(crate) mod wayland_presentation;
++#[cfg(feature = "wayland")]
+ pub(crate) mod wayland_viewport;
+ #[cfg(feature = "wayland")]
+--- /dev/null
++++ b/src/fast/wayland_presentation/mod.rs
+@@ -0,0 +1,283 @@
++//! Tracks one-shot wp_presentation objects for one native wl_surface.
++//!
++//! wgpu 31 does not expose the Vulkan WSI present result. If another commit
++//! can consume a request before its own commit has been observed, cancel it
++//! locally rather than assigning another frame's feedback to this frame.
++//! The existing PresentationState enum is draw retry/pacing, not wire evidence.
++
++mod pending;
++use crate::linux::{
++    Globals, WaylandClientStatePtr,
++    wayland::window::{
++        FrameLoop, PresentationState, RawWindow, WaylandWindow, WaylandWindowState,
++        WaylandWindowStatePtr,
++    },
++};
++use gpui::{FramePresentationRequest, PresentationSurfaceOwner, Scene};
++use std::ops::Deref;
++use wayland_backend::client::ObjectId;
++use wayland_client::{
++    Connection, Dispatch, Proxy, QueueHandle, delegate_noop, globals::GlobalList,
++};
 +use wayland_protocols::wp::presentation_time::client::{wp_presentation, wp_presentation_feedback};
- use wayland_protocols::wp::primary_selection::zv1::client::zwp_primary_selection_offer_v1::{
-     self, ZwpPrimarySelectionOfferV1,
- };
-@@ -243,6 +244,7 @@
- #[derive(Clone)]
- pub(crate) struct Globals {
-     pub(crate) qh: QueueHandle<WaylandClientStatePtr>,
-+    pub(super) presentation: Option<wp_presentation::WpPresentation>,
-     pub(crate) activation: Option<xdg_activation_v1::XdgActivationV1>,
-     pub(crate) compositor: wl_compositor::WlCompositor,
-     pub(crate) fast_subcompositor:
-@@ -280,6 +282,7 @@
-     ) -> anyhow::Result<Self> {
-         let dialog_v = XdgWmDialogV1::interface().version;
-         Ok(Globals {
-+            presentation: globals.bind(&qh, 1..=1, ()).ok(),
-             activation: globals.bind(&qh, 1..=1, ()).ok(),
-             compositor: globals
-                 .bind(
-@@ -1694,11 +1697,61 @@
- delegate_noop!(WaylandClientStatePtr: ignore org_kde_kwin_blur::OrgKdeKwinBlur);
- delegate_noop!(WaylandClientStatePtr: ignore wp_viewporter::WpViewporter);
- delegate_noop!(WaylandClientStatePtr: ignore wp_viewport::WpViewport);
++
++#[derive(Clone)]
++pub(crate) struct Manager(wp_presentation::WpPresentation);
++
++pub(crate) fn bind(
++    globals: &GlobalList,
++    qh: &QueueHandle<WaylandClientStatePtr>,
++) -> Option<Manager> {
++    globals.bind(qh, 1..=1, ()).ok().map(Manager)
++}
++
++#[derive(Clone)]
++struct FeedbackTag {
++    surface: ObjectId,
++    submission: u64,
++}
++
++#[derive(Default)]
++pub(crate) struct SurfaceFeedback {
++    owner: PresentationSurfaceOwner,
++    frames: pending::Pending<FramePresentationRequest, ObjectId>,
++}
++
++pub(crate) fn surface_feedback(globals: &Globals) -> Option<SurfaceFeedback> {
++    globals
++        .fast_presentation
++        .as_ref()
++        .map(|_| SurfaceFeedback::default())
++}
++
++pub(crate) fn take_surface_feedback(state: &mut WaylandWindowState) -> Option<SurfaceFeedback> {
++    state.fast_feedback.take()
++}
++
++pub(crate) fn retire(window: &WaylandWindowStatePtr) {
++    // The role can be closed before the application drops its native window.
++    let retired = take_surface_feedback(&mut window.state.borrow_mut());
++    drop(retired);
++}
++
++fn sync_output(window: &WaylandWindowStatePtr, id: u64, output: Option<ObjectId>) {
++    if let Some(feedback) = &mut window.state.borrow_mut().fast_feedback {
++        feedback.frames.sync_output(id, output);
++    }
++}
++
++fn take_feedback(
++    window: &WaylandWindowStatePtr,
++    id: u64,
++) -> Option<(FramePresentationRequest, Option<ObjectId>)> {
++    window
++        .state
++        .borrow_mut()
++        .fast_feedback
++        .as_mut()?
++        .frames
++        .finish(id)
++}
++
++// State-only commits must never complete an earlier failed GPU submission.
++pub(crate) fn commit_surface_state(
++    window: &WaylandWindowStatePtr,
++    state: impl Deref<Target = WaylandWindowState>,
++) {
++    // The role's setters may hold either a Ref or a RefMut already.
++    drop(state);
++    let cancelled = {
++        let mut state = window.state.borrow_mut();
++        let cancelled = state
++            .fast_feedback
++            .as_mut()
++            .and_then(|f| f.frames.before_commit());
++        state.surface.commit();
++        cancelled
++    };
++    drop(cancelled);
++}
++
++pub(crate) fn callback_done(window: &WaylandWindowStatePtr, callback: &ObjectId) {
++    if let Some(feedback) = &mut window.state.borrow_mut().fast_feedback {
++        feedback.frames.callback_done(callback);
++    }
++}
++
++pub(crate) fn presentation_surface(window: &WaylandWindow) -> Option<gpui::PresentationSurface> {
++    let state = window.borrow();
++    if !state
++        .renderer
++        .as_ref()?
++        .supports_wayland_presentation_feedback()
++    {
++        return None;
++    }
++    Some(state.fast_feedback.as_ref()?.owner.surface())
++}
++
++pub(crate) fn draw_scene(
++    window: &WaylandWindow,
++    scene: &Scene,
++    mut request: Option<gpui::FramePresentationRequest>,
++) {
++    // Keep all deferred wakeups outside the window's RefCell borrow.
++    let mut cancelled = None;
++    let mut unavailable = None;
++    let mut window_state = window.borrow_mut();
++    let state = &mut *window_state;
++    let Some(renderer) = &mut state.renderer else {
++        return;
++    };
++
++    if renderer.device_lost() {
++        let cancelled = state
++            .fast_feedback
++            .as_mut()
++            .and_then(|f| f.frames.before_commit());
++        let raw_window = RawWindow {
++            window: state.surface.id().as_ptr().cast::<std::ffi::c_void>(),
++            display: state
++                .surface
++                .backend()
++                .upgrade()
++                .unwrap()
++                .display_ptr()
++                .cast::<std::ffi::c_void>(),
++        };
++        match renderer.recover(&raw_window) {
++            Ok(()) => {
++                crate::fast::composition::wayland::Composition::renderers_lost(
++                    &state.fast_composition,
++                );
++            }
++            Err(err) => {
++                log::warn!("GPU recovery failed, will retry on next frame: {err}");
++            }
++        }
++
++        state.redraw_requested = true;
++        drop(window_state);
++        drop(cancelled);
++        return;
++    }
++
++    // Surface state changed during this GPUI tick is included in this presentation.
++    state.redraw_requested = false;
++    let supports_feedback = request.is_some() && renderer.supports_wayland_presentation_feedback();
++    let frame_callback = &mut state.pending_frame_callback;
++    let surface = &state.surface;
++    let globals = &state.globals;
++    let feedback = &mut state.fast_feedback;
++    // Keep legacy pacing even for an unobserved frame or a failed draw.
++    if request.is_none() && frame_callback.is_none() {
++        *frame_callback = Some(surface.frame(&globals.qh, surface.id()));
++    }
++    let submitted = renderer.draw_with_before_present(scene, || {
++        let fresh_callback = if frame_callback.is_none() {
++            let callback = surface.frame(&globals.qh, surface.id());
++            let id = callback.id();
++            *frame_callback = Some(callback);
++            Some(id)
++        } else {
++            None
++        };
++        let (Some(feedback), Some(presentation)) = (feedback, &globals.fast_presentation) else {
++            unavailable = request.take();
++            return;
++        };
++        cancelled = feedback.frames.before_commit();
++        if let Some(ticket) = request.take() {
++            if !supports_feedback {
++                unavailable = Some(ticket);
++            } else if *ticket.surface() != feedback.owner.surface() {
++                request = Some(ticket); // stale incarnation
++            } else {
++                match feedback.frames.arm(ticket, fresh_callback) {
++                    Ok(submission) => {
++                        presentation.0.feedback(
++                            surface,
++                            &globals.qh,
++                            FeedbackTag {
++                                surface: surface.id(),
++                                submission,
++                            },
++                        );
++                    }
++                    Err(full) => request = Some(full),
++                }
++            }
++        }
++    });
++    if frame_callback.is_none() {
++        *frame_callback = Some(surface.frame(&globals.qh, surface.id()));
++    }
++    if submitted {
++        state.presentation = PresentationState::Presented;
++        window.0.frame_loop.set(FrameLoop::AwaitingCallback);
++    } else {
++        state.presentation = state.presentation.failed();
++        window.0.frame_loop.set(FrameLoop::PresentationFailed);
++    }
++
++    if renderer.needs_redraw() {
++        state.redraw_requested = true;
++    }
++    drop(window_state);
++    drop(cancelled);
++    if let Some(ticket) = unavailable {
++        ticket.complete(gpui::FramePresentationOutcome::Unavailable);
++    }
++}
++
 +// We expose no timestamps; the presentation clock_id is intentionally unused.
 +delegate_noop!(WaylandClientStatePtr: ignore wp_presentation::WpPresentation);
 +
-+impl Dispatch<wp_presentation_feedback::WpPresentationFeedback, super::presentation::FeedbackTag>
++impl Dispatch<wp_presentation_feedback::WpPresentationFeedback, FeedbackTag>
 +    for WaylandClientStatePtr
 +{
 +    fn event(
 +        this: &mut Self,
 +        _: &wp_presentation_feedback::WpPresentationFeedback,
 +        event: wp_presentation_feedback::Event,
-+        tag: &super::presentation::FeedbackTag,
++        tag: &FeedbackTag,
 +        _: &Connection,
 +        _: &QueueHandle<Self>,
 +    ) {
@@ -113,7 +317,8 @@
 +        let presented = match event {
 +            Event::SyncOutput { output } => {
 +                let id = output.id();
-+                window.feedback_sync_output(
++                sync_output(
++                    &window,
 +                    tag.submission,
 +                    state.wl_outputs.contains_key(&id).then_some(id),
 +                );
@@ -123,7 +328,7 @@
 +            Event::Discarded => false,
 +            _ => return,
 +        };
-+        if let Some((request, output)) = window.take_feedback(tag.submission) {
++        if let Some((request, output)) = take_feedback(&window, tag.submission) {
 +            let output = output
 +                .filter(|id| state.outputs.contains_key(id))
 +                .map(|id| gpui::DisplayId::new(id.protocol_id() as u64));
@@ -136,50 +341,8 @@
 +        }
 +    }
 +}
- 
- impl Dispatch<WlCallback, ObjectId> for WaylandClientStatePtr {
-     fn event(
-         state: &mut WaylandClientStatePtr,
--        _: &wl_callback::WlCallback,
-+        callback: &wl_callback::WlCallback,
-         event: wl_callback::Event,
-         surface_id: &ObjectId,
-         _: &Connection,
-@@ -1714,7 +1767,7 @@
-         // The callback's timestamp uses a clock the protocol leaves unspecified,
-         // so frame timing measures from receipt, as the other platforms do.
-         if let wl_callback::Event::Done { .. } = event {
--            window.frame_callback_fired(PlatformFrameSignal::capture(Instant::now));
-+            window.frame_callback_fired(&callback.id(), PlatformFrameSignal::capture(Instant::now));
-         }
-     }
- }
 --- /dev/null
-+++ b/src/linux/wayland/presentation.rs
-@@ -0,0 +1,21 @@
-+//! Tracks one-shot wp_presentation objects for one native wl_surface.
-+//!
-+//! wgpu 31 does not expose the Vulkan WSI present result. If another commit
-+//! can consume a request before its own commit has been observed, cancel it
-+//! locally rather than assigning another frame's feedback to this frame.
-+
-+use gpui::{FramePresentationRequest, PresentationSurfaceOwner};
-+mod pending;
-+use wayland_backend::client::ObjectId;
-+
-+#[derive(Clone)]
-+pub(super) struct FeedbackTag {
-+    pub(super) surface: ObjectId,
-+    pub(super) submission: u64,
-+}
-+
-+#[derive(Default)]
-+pub(super) struct SurfaceFeedback {
-+    pub(super) owner: PresentationSurfaceOwner,
-+    pub(super) frames: pending::Pending<FramePresentationRequest, ObjectId>,
-+}
---- /dev/null
-+++ b/src/linux/wayland/presentation/pending.rs
++++ b/src/fast/wayland_presentation/pending.rs
 @@ -0,0 +1,164 @@
 +use std::collections::HashMap;
 +
@@ -285,7 +448,7 @@
 +
 +#[cfg(test)]
 +mod tests {
-+    use super::*;
++    use super::{MAX_FEEDBACK, Pending};
 +
 +    #[test]
 +    fn out_of_order_terminal_events_take_only_their_own_submission() {
@@ -345,323 +508,184 @@
 +        assert!(p.arm(MAX_FEEDBACK + 1, None).is_ok());
 +    }
 +}
+--- a/src/linux/wayland/client.rs
++++ b/src/linux/wayland/client.rs
+@@ -243,6 +243,7 @@
+ #[derive(Clone)]
+ pub(crate) struct Globals {
+     pub(crate) qh: QueueHandle<WaylandClientStatePtr>,
++    pub(crate) fast_presentation: Option<crate::fast::wayland_presentation::Manager>,
+     pub(crate) activation: Option<xdg_activation_v1::XdgActivationV1>,
+     pub(crate) compositor: wl_compositor::WlCompositor,
+     pub(crate) fast_subcompositor:
+@@ -280,6 +281,7 @@
+     ) -> anyhow::Result<Self> {
+         let dialog_v = XdgWmDialogV1::interface().version;
+         Ok(Globals {
++            fast_presentation: crate::fast::wayland_presentation::bind(&globals, &qh),
+             activation: globals.bind(&qh, 1..=1, ()).ok(),
+             compositor: globals
+                 .bind(
+@@ -381,14 +383,14 @@
+     composing: bool,
+     last_ime_cursor_rectangle: Option<ImeCursorRectangle>,
+     // Surface to Window mapping
+-    windows: FxHashMap<ObjectId, WaylandWindowStatePtr>,
++    pub(crate) windows: FxHashMap<ObjectId, WaylandWindowStatePtr>,
+     pub(crate) fast_composition_input_surfaces: crate::fast::composition::wayland::InputSurfaces,
+     // Output to scale mapping
+-    outputs: FxHashMap<ObjectId, Output>,
++    pub(crate) outputs: FxHashMap<ObjectId, Output>,
+     // Kept after each `done`, since outputs only resend the properties that
+     // changed before the next one.
+     in_progress_outputs: FxHashMap<ObjectId, InProgressOutput>,
+-    wl_outputs: FxHashMap<ObjectId, wl_output::WlOutput>,
++    pub(crate) wl_outputs: FxHashMap<ObjectId, wl_output::WlOutput>,
+     // Registry global names of the outputs, for `global_remove`.
+     output_globals: FxHashMap<u32, ObjectId>,
+     keyboard_layout: LinuxKeyboardLayout,
+@@ -607,7 +609,7 @@
+     }
+ 
+     /// Returns the client, or `None` if it was dropped, for example by a switch to headless mode.
+-    pub(super) fn try_get_client(&self) -> Option<Rc<RefCell<WaylandClientState>>> {
++    pub(crate) fn try_get_client(&self) -> Option<Rc<RefCell<WaylandClientState>>> {
+         self.0.upgrade()
+     }
+ 
+@@ -1698,7 +1700,7 @@
+ impl Dispatch<WlCallback, ObjectId> for WaylandClientStatePtr {
+     fn event(
+         state: &mut WaylandClientStatePtr,
+-        _: &wl_callback::WlCallback,
++        fast_callback: &wl_callback::WlCallback,
+         event: wl_callback::Event,
+         surface_id: &ObjectId,
+         _: &Connection,
+@@ -1714,6 +1716,7 @@
+         // The callback's timestamp uses a clock the protocol leaves unspecified,
+         // so frame timing measures from receipt, as the other platforms do.
+         if let wl_callback::Event::Done { .. } = event {
++            crate::fast::wayland_presentation::callback_done(&window, &Proxy::id(fast_callback));
+             window.frame_callback_fired(PlatformFrameSignal::capture(Instant::now));
+         }
+     }
 --- a/src/linux/wayland/window.rs
 +++ b/src/linux/wayland/window.rs
-@@ -34,7 +34,11 @@
- use wayland_protocols_plasma::blur::client::org_kde_kwin_blur;
- use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1;
- 
--use crate::linux::wayland::{display::WaylandDisplay, serial::SerialKind};
-+use crate::linux::wayland::{
-+    display::WaylandDisplay,
-+    presentation::{FeedbackTag, SurfaceFeedback},
-+    serial::SerialKind,
-+};
- use crate::linux::{Globals, Output, PendingActivation, WaylandClientStatePtr, get_window};
- use gpui::{
-     AnyWindowHandle, Bounds, Capslock, Corners, Decorations, DevicePixels, ExternalDragPayload,
-@@ -137,7 +141,8 @@
+@@ -136,9 +136,10 @@
+     handle: AnyWindowHandle,
      active: bool,
      hovered: bool,
-     redraw_requested: bool,
+-    redraw_requested: bool,
 -    presentation: PresentationState,
-+    submission: SubmissionState,
-+    feedback: Option<SurfaceFeedback>,
-     pending_frame_callback: Option<wl_callback::WlCallback>,
+-    pending_frame_callback: Option<wl_callback::WlCallback>,
++    pub(crate) redraw_requested: bool,
++    pub(crate) presentation: PresentationState,
++    pub(crate) fast_feedback: Option<crate::fast::wayland_presentation::SurfaceFeedback>,
++    pub(crate) pending_frame_callback: Option<wl_callback::WlCallback>,
      in_progress_configure: Option<InProgressConfigure>,
      resize_throttle: bool,
-@@ -659,6 +664,10 @@
+     in_progress_window_controls: Option<WindowControls>,
+@@ -586,9 +587,9 @@
+ 
+ #[derive(Clone)]
+ pub(crate) struct WaylandWindowStatePtr {
+-    state: Rc<RefCell<WaylandWindowState>>,
++    pub(crate) state: Rc<RefCell<WaylandWindowState>>,
+     callbacks: Rc<RefCell<Callbacks>>,
+-    frame_loop: Rc<Cell<FrameLoop>>,
++    pub(crate) frame_loop: Rc<Cell<FrameLoop>>,
+     frame_ping: Ping,
+ }
+ 
+@@ -659,6 +660,7 @@
                  &surface,
                  bounds.size,
              ),
-+            feedback: globals
-+                .presentation
-+                .as_ref()
-+                .map(|_| SurfaceFeedback::default()),
++            fast_feedback: crate::fast::wayland_presentation::surface_feedback(&globals),
              surface_state,
              parent,
              children: FxHashMap::default(),
-@@ -689,7 +698,7 @@
-             active: false,
-             hovered: false,
-             redraw_requested: false,
--            presentation: PresentationState::Unpresented,
-+            submission: SubmissionState::Unsubmitted,
-             pending_frame_callback: None,
-             in_progress_window_controls: None,
-             window_controls: WindowControls::default(),
-@@ -746,26 +755,24 @@
-     }
+@@ -747,7 +749,7 @@
  }
  
-+// Local retry/pacing state; never authorizes a presentation receipt.
  #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 -enum PresentationState {
--    Unpresented,
--    Presented,
--    RetryBeforeFirstPresent,
--    RetryAfterPresent,
-+enum SubmissionState {
-+    Unsubmitted,
-+    Submitted,
-+    RetryBeforeFirstSubmit,
-+    RetryAfterSubmit,
- }
- 
--impl PresentationState {
-+impl SubmissionState {
-     fn requires_presentation(self) -> bool {
--        matches!(
--            self,
--            Self::RetryBeforeFirstPresent | Self::RetryAfterPresent
--        )
-+        matches!(self, Self::RetryBeforeFirstSubmit | Self::RetryAfterSubmit)
++pub(crate) enum PresentationState {
+     Unpresented,
+     Presented,
+     RetryBeforeFirstPresent,
+@@ -762,7 +764,7 @@
+         )
      }
  
-     fn failed(self) -> Self {
+-    fn failed(self) -> Self {
++    pub(crate) fn failed(self) -> Self {
          match self {
--            Self::Unpresented | Self::RetryBeforeFirstPresent => Self::RetryBeforeFirstPresent,
--            Self::Presented | Self::RetryAfterPresent => Self::RetryAfterPresent,
-+            Self::Unsubmitted | Self::RetryBeforeFirstSubmit => Self::RetryBeforeFirstSubmit,
-+            Self::Submitted | Self::RetryAfterSubmit => Self::RetryAfterSubmit,
-         }
-     }
+             Self::Unpresented | Self::RetryBeforeFirstPresent => Self::RetryBeforeFirstPresent,
+             Self::Presented | Self::RetryAfterPresent => Self::RetryAfterPresent,
+@@ -771,7 +773,7 @@
  }
-@@ -796,6 +803,7 @@
+ 
+ #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+-enum FrameLoop {
++pub(crate) enum FrameLoop {
+     Unconfigured,
+     Ticking,
+     RescheduleRequested,
+@@ -796,6 +798,7 @@
  
          let mut state = self.0.state.borrow_mut();
          let surface_id = state.surface.id();
-+        let feedback = state.feedback.take();
++        let fast_retired = crate::fast::wayland_presentation::take_surface_feedback(&mut state);
  
          if let Some(parent) = state.parent.as_ref() {
              parent.state.borrow_mut().children.remove(&surface_id);
-@@ -845,6 +853,8 @@
+@@ -845,6 +848,7 @@
              })
              .detach();
          drop(state);
-+        // The close task can retain the state Rc; end the incarnation now.
-+        drop(feedback);
++        drop(fast_retired);
      }
  }
  
-@@ -970,7 +980,7 @@
-         // GPUI may throttle this tick without calling draw, so leave the request
-         // latched until a draw actually reaches the renderer.
-         let force_render = state.redraw_requested;
--        let require_presentation = state.presentation.requires_presentation();
-+        let require_presentation = state.submission.requires_presentation();
-         drop(state);
+@@ -853,7 +857,7 @@
+         self.0.state.borrow()
+     }
  
-         let mut callbacks = self.callbacks.borrow_mut();
-@@ -998,19 +1008,20 @@
-             return;
-         }
+-    fn borrow_mut(&self) -> RefMut<'_, WaylandWindowState> {
++    pub(crate) fn borrow_mut(&self) -> RefMut<'_, WaylandWindowState> {
+         self.0.state.borrow_mut()
+     }
  
--        if state.presentation.requires_presentation() {
-+        if state.submission.requires_presentation() {
-             // Before the first present, or when throttling skipped draw, a
-             // callback may never arrive. Otherwise let the compositor pace
-             // retries so an occluded window does not keep polling.
-             if frame_loop == FrameLoop::PresentationFailed
--                && state.presentation == PresentationState::RetryAfterPresent
-+                && state.submission == SubmissionState::RetryAfterSubmit
-             {
-                 if state.pending_frame_callback.is_none() {
+@@ -1009,8 +1013,8 @@
                      let callback = state.surface.frame(&state.globals.qh, state.surface.id());
                      state.pending_frame_callback = Some(callback);
                  }
 -                state.surface.commit();
                  self.frame_loop.set(FrameLoop::AwaitingCallback);
-+                drop(state);
-+                self.commit_surface_state();
++                crate::fast::wayland_presentation::commit_surface_state(self, state);
                  return;
              }
  
-@@ -1034,7 +1045,37 @@
-         self.frame_loop.set(FrameLoop::Parked);
-     }
- 
--    pub(crate) fn frame_callback_fired(&self, signal_at: Option<Instant>) {
-+    pub(super) fn feedback_sync_output(&self, id: u64, output: Option<ObjectId>) {
-+        if let Some(feedback) = &mut self.state.borrow_mut().feedback {
-+            feedback.frames.sync_output(id, output);
-+        }
-+    }
-+
-+    pub(super) fn take_feedback(
-+        &self,
-+        id: u64,
-+    ) -> Option<(gpui::FramePresentationRequest, Option<ObjectId>)> {
-+        self.state.borrow_mut().feedback.as_mut()?.frames.finish(id)
-+    }
-+
-+    // State-only commits must never complete an earlier failed GPU submission.
-+    fn commit_surface_state(&self) {
-+        let cancelled = {
-+            let mut state = self.state.borrow_mut();
-+            let cancelled = state
-+                .feedback
-+                .as_mut()
-+                .and_then(|f| f.frames.before_commit());
-+            state.surface.commit();
-+            cancelled
-+        };
-+        drop(cancelled);
-+    }
-+
-+    pub(crate) fn frame_callback_fired(&self, callback: &ObjectId, signal_at: Option<Instant>) {
-+        if let Some(feedback) = &mut self.state.borrow_mut().feedback {
-+            feedback.frames.callback_done(callback);
-+        }
-         // Another wl_surface commit may have carried this callback while a retry
-         // timer owned the render-loop wakeup.
-         self.state.borrow_mut().pending_frame_callback = None;
-@@ -1611,6 +1652,10 @@
+@@ -1611,6 +1615,7 @@
      }
  
      pub(crate) fn close(&self) {
-+        // wl_layer_surface.closed retires the role immediately, even if the
-+        // application defers dropping its window until a later event-loop turn.
-+        let retired = self.state.borrow_mut().feedback.take();
-+        drop(retired);
++        crate::fast::wayland_presentation::retire(self);
          let state = self.state.borrow();
          // Closing is deferred to a task, which can run after the client is dropped by a switch to
          // headless mode. The client's window map, and so any child window, is gone with it.
-@@ -1773,6 +1818,123 @@
-     }
- }
- 
-+impl WaylandWindow {
-+    pub(crate) fn draw_scene(
-+        &self,
-+        scene: &Scene,
-+        mut request: Option<gpui::FramePresentationRequest>,
-+    ) {
-+        // Keep all deferred wakeups outside the window's RefCell borrow.
-+        let mut cancelled = None;
-+        let mut unavailable = None;
-+        let mut window_state = self.borrow_mut();
-+        let state = &mut *window_state;
-+        let Some(renderer) = &mut state.renderer else {
-+            return;
-+        };
-+
-+        if renderer.device_lost() {
-+            let cancelled = state
-+                .feedback
-+                .as_mut()
-+                .and_then(|f| f.frames.before_commit());
-+            let raw_window = RawWindow {
-+                window: state.surface.id().as_ptr().cast::<std::ffi::c_void>(),
-+                display: state
-+                    .surface
-+                    .backend()
-+                    .upgrade()
-+                    .unwrap()
-+                    .display_ptr()
-+                    .cast::<std::ffi::c_void>(),
-+            };
-+            match renderer.recover(&raw_window) {
-+                Ok(()) => {
-+                    crate::fast::composition::wayland::Composition::renderers_lost(
-+                        &state.fast_composition,
-+                    );
-+                }
-+                Err(err) => {
-+                    log::warn!("GPU recovery failed, will retry on next frame: {err}");
-+                }
-+            }
-+
-+            state.redraw_requested = true;
-+            drop(window_state);
-+            drop(cancelled);
-+            return;
-+        }
-+
-+        // Surface state changed during this GPUI tick is included in this presentation.
-+        state.redraw_requested = false;
-+        let supports_feedback =
-+            request.is_some() && renderer.supports_wayland_presentation_feedback();
-+        let frame_callback = &mut state.pending_frame_callback;
-+        let surface = &state.surface;
-+        let globals = &state.globals;
-+        let feedback = &mut state.feedback;
-+        // Keep legacy pacing even for an unobserved frame or a failed draw.
-+        if request.is_none() && frame_callback.is_none() {
-+            *frame_callback = Some(surface.frame(&globals.qh, surface.id()));
-+        }
-+        let submitted = renderer.draw_with_before_present(scene, || {
-+            let fresh_callback = if frame_callback.is_none() {
-+                let callback = surface.frame(&globals.qh, surface.id());
-+                let id = callback.id();
-+                *frame_callback = Some(callback);
-+                Some(id)
-+            } else {
-+                None
-+            };
-+            let (Some(feedback), Some(presentation)) = (feedback, &globals.presentation) else {
-+                unavailable = request.take();
-+                return;
-+            };
-+            cancelled = feedback.frames.before_commit();
-+            if let Some(ticket) = request.take() {
-+                if !supports_feedback {
-+                    unavailable = Some(ticket);
-+                } else if *ticket.surface() != feedback.owner.surface() {
-+                    request = Some(ticket); // stale incarnation
-+                } else {
-+                    match feedback.frames.arm(ticket, fresh_callback) {
-+                        Ok(submission) => {
-+                            presentation.feedback(
-+                                surface,
-+                                &globals.qh,
-+                                FeedbackTag {
-+                                    surface: surface.id(),
-+                                    submission,
-+                                },
-+                            );
-+                        }
-+                        Err(full) => request = Some(full),
-+                    }
-+                }
-+            }
-+        });
-+        if frame_callback.is_none() {
-+            *frame_callback = Some(surface.frame(&globals.qh, surface.id()));
-+        }
-+        if submitted {
-+            state.submission = SubmissionState::Submitted;
-+            self.0.frame_loop.set(FrameLoop::AwaitingCallback);
-+        } else {
-+            state.submission = state.submission.failed();
-+            self.0.frame_loop.set(FrameLoop::PresentationFailed);
-+        }
-+
-+        if renderer.needs_redraw() {
-+            state.redraw_requested = true;
-+        }
-+        drop(window_state);
-+        drop(cancelled);
-+        if let Some(ticket) = unavailable {
-+            ticket.complete(gpui::FramePresentationOutcome::Unavailable);
-+        }
-+    }
-+}
-+
- impl PlatformWindow for WaylandWindow {
-     fn bounds(&self) -> Bounds<Pixels> {
-         self.borrow().bounds
-@@ -1817,7 +1979,8 @@
+@@ -1817,7 +1822,7 @@
          if let WaylandSurfaceState::LayerShell(layer) = &mut state.surface_state {
              layer.request_size(size);
              // Wait for configure before changing the drawable size.
 -            state.surface.commit();
-+            drop(state);
-+            self.0.commit_surface_state();
++            crate::fast::wayland_presentation::commit_surface_state(&self.0, state);
              return;
          }
  
-@@ -2103,60 +2266,36 @@
+@@ -2103,60 +2108,28 @@
          self.0.callbacks.borrow_mut().button_layout_changed = Some(callback);
      }
  
@@ -696,16 +720,9 @@
 -
 -            state.redraw_requested = true;
 -            return;
+-        }
 +    fn presentation_surface(&self) -> Option<gpui::PresentationSurface> {
-+        let state = self.borrow();
-+        if !state
-+            .renderer
-+            .as_ref()?
-+            .supports_wayland_presentation_feedback()
-+        {
-+            return None;
-         }
-+        Some(state.feedback.as_ref()?.owner.surface())
++        crate::fast::wayland_presentation::presentation_surface(self)
 +    }
  
 -        // Surface state changed during this GPUI tick is included in this presentation.
@@ -722,14 +739,14 @@
 -            self.0.frame_loop.set(FrameLoop::PresentationFailed);
 -        }
 +    fn draw(&self, scene: &Scene) {
-+        self.draw_scene(scene, None)
++        crate::fast::wayland_presentation::draw_scene(self, scene, None)
 +    }
  
 -        if renderer.needs_redraw() {
 -            state.redraw_requested = true;
 -        }
 +    fn draw_with_presentation(&self, scene: &Scene, request: gpui::FramePresentationRequest) {
-+        self.draw_scene(scene, Some(request))
++        crate::fast::wayland_presentation::draw_scene(self, scene, Some(request))
      }
  
      fn draw_composed(&self, scene: gpui::ComposedScene<'_>) {
@@ -746,84 +763,30 @@
      }
  
      fn enable_window_composition(&self) -> anyhow::Result<()> {
-@@ -2240,7 +2379,8 @@
+@@ -2240,7 +2213,7 @@
          {
              // Commit to apply it immediately, otherwise it only takes effect
              // on the next frame.
 -            state.surface.commit();
-+            drop(state);
-+            self.0.commit_surface_state();
++            crate::fast::wayland_presentation::commit_surface_state(&self.0, state);
          }
      }
  
-@@ -2249,7 +2389,8 @@
+@@ -2249,7 +2222,7 @@
          if state.surface_state.set_exclusive_edge(edge) {
              // Commit to apply it immediately, otherwise it only takes effect
              // on the next frame.
 -            state.surface.commit();
-+            drop(state);
-+            self.0.commit_surface_state();
++            crate::fast::wayland_presentation::commit_surface_state(&self.0, state);
          }
      }
  
-@@ -2282,7 +2423,8 @@
+@@ -2282,7 +2255,7 @@
          // Commit so the new input region applies immediately. Otherwise it
          // waits for the next frame, which could be the very click we want to
          // allow passing through.
 -        state.surface.commit();
-+        drop(state);
-+        self.0.commit_surface_state();
++        crate::fast::wayland_presentation::commit_surface_state(&self.0, state);
      }
  
      fn window_decorations(&self) -> Decorations {
-@@ -2701,35 +2843,35 @@
- }
- 
- #[cfg(test)]
--mod presentation_state_tests {
--    use super::PresentationState;
-+mod submission_state_tests {
-+    use super::SubmissionState;
- 
-     #[test]
--    fn failure_tracks_whether_the_surface_has_presented() {
-+    fn failure_tracks_whether_the_surface_has_submitted() {
-         assert_eq!(
--            PresentationState::Unpresented.failed(),
--            PresentationState::RetryBeforeFirstPresent
-+            SubmissionState::Unsubmitted.failed(),
-+            SubmissionState::RetryBeforeFirstSubmit
-         );
-         assert_eq!(
--            PresentationState::RetryBeforeFirstPresent.failed(),
--            PresentationState::RetryBeforeFirstPresent
-+            SubmissionState::RetryBeforeFirstSubmit.failed(),
-+            SubmissionState::RetryBeforeFirstSubmit
-         );
-         assert_eq!(
--            PresentationState::Presented.failed(),
--            PresentationState::RetryAfterPresent
-+            SubmissionState::Submitted.failed(),
-+            SubmissionState::RetryAfterSubmit
-         );
-         assert_eq!(
--            PresentationState::RetryAfterPresent.failed(),
--            PresentationState::RetryAfterPresent
-+            SubmissionState::RetryAfterSubmit.failed(),
-+            SubmissionState::RetryAfterSubmit
-         );
-     }
- 
-     #[test]
-     fn only_retry_states_require_presentation() {
--        assert!(!PresentationState::Unpresented.requires_presentation());
--        assert!(!PresentationState::Presented.requires_presentation());
--        assert!(PresentationState::RetryBeforeFirstPresent.requires_presentation());
--        assert!(PresentationState::RetryAfterPresent.requires_presentation());
-+        assert!(!SubmissionState::Unsubmitted.requires_presentation());
-+        assert!(!SubmissionState::Submitted.requires_presentation());
-+        assert!(SubmissionState::RetryBeforeFirstSubmit.requires_presentation());
-+        assert!(SubmissionState::RetryAfterSubmit.requires_presentation());
-     }
- }
- 

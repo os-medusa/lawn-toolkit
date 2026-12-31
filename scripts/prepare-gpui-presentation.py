@@ -12,7 +12,8 @@ import tomllib
 import urllib.request
 
 # Runtime source: GPUI Fast v0.1.24 (b1e7ad51e41173c6a7919c71bf0c7179395629e1)
-# plus Lawn presentation changes through f77981246ff18e31161d867541d80e4a81bc7646.
+# plus Lawn presentation changes through candidate bfde19045279025c6791aabcbb0a5a05d1abc6de.
+# The standalone real-Wayland CI example is not part of the registry overlay.
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = "0.1.24"
 CRATES = ("gpui-fast", "gpui-fast-linux", "gpui-fast-wgpu")
