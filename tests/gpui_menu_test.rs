@@ -131,6 +131,7 @@ fn combo_mouse_keyboard_selection_and_editable_acceptance() {
     );
     window.simulate_keystroke("enter");
     assert_eq!(accepted.get(), 1);
+    assert!(!window.read(|v, cx| v.is_menu_open(cx)));
     assert_eq!(window.read(|v, _| v.current_index()), 2);
     assert_eq!(*ns.borrow(), [1]);
 }
@@ -866,4 +867,29 @@ fn repeated_explicit_open_remeasures_retained_popup_with_same_measure_and_anchor
     assert!(measured.get() > before);
     assert_eq!(closed.get(), 0);
     win.update(|_, w, cx| assert_eq!(w.simulate_next_frame(cx), 0));
+}
+
+#[test]
+fn regression_editable_combo_context_menu_owns_navigation_and_confirmation() {
+    let mut app = setup();
+    let mut window = app.open_window_with_options(frame(), |w, cx| {
+        let mut v = ComboBox::new(vec!["hello".into(), "world".into()]);
+        v.set_editable(true, w, cx);
+        v
+    });
+    window.draw();
+    window.update(|v, w, cx| {
+        v.field().unwrap().focus_handle(cx).focus(w, cx);
+    });
+    window.draw();
+    window.simulate_keystroke("ctrl-a");
+    window.simulate_click(p(25., 16.), MouseButton::Right);
+    window.draw();
+    assert!(window.read(|v, cx| v.field().unwrap().read(cx).context_menu().is_some()));
+    window.simulate_keystroke("down");
+    window.simulate_keystroke("enter");
+    window.draw();
+    assert_eq!(window.read(|v, cx| v.edit_text(cx)), "");
+    assert!(!window.read(|v, cx| v.is_menu_open(cx)));
+    assert!(window.read(|v, cx| v.field().unwrap().read(cx).context_menu().is_none()));
 }

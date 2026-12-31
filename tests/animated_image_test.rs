@@ -35,3 +35,28 @@ fn long_pause_skips_complete_cycles() {
     assert_eq!(p.current_frame(), 1);
     assert!(p.is_playing());
 }
+
+#[test]
+fn regression_playing_setter_is_idempotent() {
+    let mut playback = Playback::default();
+    playback.set_frames(vec![Duration::from_millis(50); 3], -1);
+    let start = Instant::now();
+    playback.tick(start);
+    playback.set_playing(true);
+    assert!(playback.tick(start + Duration::from_millis(50)));
+    assert_eq!(playback.current_frame(), 1);
+}
+
+#[test]
+fn regression_seek_starts_a_new_frame_clock() {
+    let mut playback = Playback::default();
+    playback.set_frames(vec![Duration::from_millis(50); 3], -1);
+    let start = Instant::now();
+    playback.tick(start);
+    playback.tick(start + Duration::from_millis(50));
+    assert!(playback.jump_to_frame(2));
+    assert!(!playback.tick(start + Duration::from_secs(1)));
+    assert_eq!(playback.current_frame(), 2);
+    assert!(playback.tick(start + Duration::from_millis(1050)));
+    assert_eq!(playback.current_frame(), 0);
+}

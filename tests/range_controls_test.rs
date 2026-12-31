@@ -223,3 +223,30 @@ fn busy_indicator_turns_restarts_and_stops_when_hidden() {
     assert_eq!(busy.tick(3_000_000_000), Some(0.));
     assert_eq!(busy.tick(3_500_000_000), Some(90.));
 }
+
+#[test]
+fn regression_disabled_slider_cancels_drag_and_does_not_emit_values() {
+    let mut slider = Slider::new();
+    let presses = Rc::new(RefCell::new(vec![]));
+    let moved = Rc::new(RefCell::new(vec![]));
+    slider.on_pressed_changed = Some(Box::new({
+        let presses = presses.clone();
+        move |pressed| presses.borrow_mut().push(pressed)
+    }));
+    slider.on_moved = Some(Box::new({
+        let moved = moved.clone();
+        move |value| moved.borrow_mut().push(value)
+    }));
+    let bounds = size(222., 27.);
+    slider.pointer_press(at(111.), bounds);
+    assert_eq!(slider.value(), 0.5);
+    slider.set_enabled(false);
+    assert!(!slider.is_pressed());
+    slider.pointer_move(at(211.), bounds);
+    slider.pointer_release();
+    slider.set_enabled(true);
+    slider.pointer_move(at(211.), bounds);
+    assert_eq!(slider.value(), 0.5);
+    assert_eq!(&*presses.borrow(), &[true, false]);
+    assert_eq!(&*moved.borrow(), &[0.5]);
+}

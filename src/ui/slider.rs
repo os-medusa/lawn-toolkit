@@ -106,6 +106,18 @@ impl Slider {
     }
     pub fn set_enabled(&mut self, enabled: bool) {
         self.enabled = enabled;
+        if !enabled && self.pressed {
+            // Disabling a control cancels its gesture, not just new input.
+            // Keep the last accepted value and report the released state.
+            self.pressed = false;
+            #[cfg(feature = "gpui-fast")]
+            {
+                self.drag_bounds = None;
+            }
+            if let Some(f) = &mut self.on_pressed_changed {
+                f(false);
+            }
+        }
     }
     /// Equivalent to the width in the original widget's layout hints.
     pub fn set_preferred_width(&mut self, width: Option<f64>) {
@@ -182,7 +194,7 @@ impl Slider {
     }
     /// Primary-button input, with coordinates local to the allocated widget.
     pub fn pointer_press(&mut self, point: PointF, size: SizeF) {
-        if !self.enabled {
+        if !self.enabled || self.pressed {
             return;
         }
         let handle = self.handle_rect(size);
@@ -429,6 +441,9 @@ mod native {
                                         && enabled
                                     {
                                         weak.update(cx, |this, cx| {
+                                            if !this.enabled || this.pressed {
+                                                return;
+                                            }
                                             window.focus(&focused, cx);
                                             window.capture_pointer(hit.id);
                                             this.drag_bounds = Some(b);
@@ -460,21 +475,25 @@ mod native {
                                 }
                             });
                             let weak = entity.downgrade();
-                            window.on_mouse_event(move |_: &MouseUpEvent, phase, window, cx| {
-                                if phase != DispatchPhase::Capture {
-                                    return;
-                                }
-                                if let Some(e) = weak.upgrade()
-                                    && e.read(cx).pressed
-                                {
-                                    e.update(cx, |this, cx| {
-                                        this.pointer_release();
-                                        window.release_pointer();
-                                        cx.notify();
-                                        cx.stop_propagation();
-                                    });
-                                }
-                            });
+                            window.on_mouse_event(
+                                move |event: &MouseUpEvent, phase, window, cx| {
+                                    if phase != DispatchPhase::Capture
+                                        || event.button != MouseButton::Left
+                                    {
+                                        return;
+                                    }
+                                    if let Some(e) = weak.upgrade()
+                                        && e.read(cx).pressed
+                                    {
+                                        e.update(cx, |this, cx| {
+                                            this.pointer_release();
+                                            window.release_pointer();
+                                            cx.notify();
+                                            cx.stop_propagation();
+                                        });
+                                    }
+                                },
+                            );
                         },
                     )
                     .size_full(),

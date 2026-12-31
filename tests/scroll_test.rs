@@ -161,3 +161,16 @@ fn ensure_visible_moves_only_the_necessary_axis_and_edge() {
         PointF { x: 70., y: 0. }
     );
 }
+
+#[test]
+fn regression_scrollbar_cancels_drag_when_content_no_longer_overflows() {
+    let mut bar = bar();
+    bar.set_range(100., 1000., 0.);
+    bar.pointer_press(at(5.), true, 100.);
+    assert!(bar.is_dragging());
+    bar.set_range(100., 80., 0.);
+    assert!(!bar.is_dragging());
+    // An asynchronous reload must not resurrect the old drag.
+    bar.set_range(100., 1000., 0.);
+    assert_eq!(bar.pointer_move(at(70.), 100.), None);
+}

@@ -14,6 +14,21 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+// A focused popup owns these navigation keys even when embedded in a
+// control whose ancestor keymap binds the same keys to other actions.
+gpui::actions!(lawn_menu, [MoveUp, MoveDown, Accept, Dismiss, Space]);
+
+pub(in crate::ui) fn init(cx: &mut App) {
+    const CONTEXT: &str = "LawnMenu";
+    cx.bind_keys([
+        KeyBinding::new("up", MoveUp, Some(CONTEXT)),
+        KeyBinding::new("down", MoveDown, Some(CONTEXT)),
+        KeyBinding::new("enter", Accept, Some(CONTEXT)),
+        KeyBinding::new("escape", Dismiss, Some(CONTEXT)),
+        KeyBinding::new("space", Space, Some(CONTEXT)),
+    ]);
+}
+
 #[derive(Clone, Copy)]
 enum Placement {
     Point(Point<Pixels>),
@@ -297,15 +312,6 @@ impl Menu {
         )
     }
     fn key_event(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
-        if !self.open {
-            return;
-        }
-        let mut path = Vec::new();
-        let mut view = &mut *self;
-        while let Some(i) = view.open_child {
-            path.push(i);
-            view = view.submenu_mut(i).unwrap();
-        }
         let k = &e.keystroke;
         let fallback = if k.key.chars().count() == 1 {
             Some(k.key.as_str())
@@ -317,12 +323,30 @@ impl Menu {
         } else {
             k.key_char.as_deref().or(fallback)
         };
+        self.key_command(&k.key, text, w, cx);
+    }
+    fn key_command(
+        &mut self,
+        key: &str,
+        text: Option<&str>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.open {
+            return;
+        }
+        let mut path = Vec::new();
+        let mut view = &mut *self;
+        while let Some(i) = view.open_child {
+            path.push(i);
+            view = view.submenu_mut(i).unwrap();
+        }
         let page = ((f32::from(view.native.scroll.scroll_handle().bounds().size.height)
             / ROW_HEIGHT)
             .floor() as i32
             - 1)
         .max(1);
-        let action = view.key(&k.key, text, page, Instant::now());
+        let action = view.key(key, text, page, Instant::now());
         self.act(&path, action, true, w, cx);
         cx.stop_propagation();
     }
@@ -888,6 +912,24 @@ impl Menu {
         if path.is_empty() {
             surface = surface
                 .track_focus(self.native.focus.handle())
+                .key_context("LawnMenu")
+                .on_action(
+                    cx.listener(|root, _: &MoveUp, w, cx| root.key_command("up", None, w, cx)),
+                )
+                .on_action(
+                    cx.listener(|root, _: &MoveDown, w, cx| root.key_command("down", None, w, cx)),
+                )
+                .on_action(
+                    cx.listener(|root, _: &Accept, w, cx| root.key_command("enter", None, w, cx)),
+                )
+                .on_action(
+                    cx.listener(|root, _: &Dismiss, w, cx| root.key_command("escape", None, w, cx)),
+                )
+                .on_action(
+                    cx.listener(|root, _: &Space, w, cx| {
+                        root.key_command("space", Some(" "), w, cx)
+                    }),
+                )
                 .on_key_down(cx.listener(Self::key_event))
                 .on_mouse_down_out(cx.listener(|root, e: &MouseDownEvent, w, cx| {
                     if !root.hit_chain(e.position) {

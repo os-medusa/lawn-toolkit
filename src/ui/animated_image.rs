@@ -54,8 +54,8 @@ impl Playback {
         self.playing
     }
     pub fn set_playing(&mut self, v: bool) {
-        self.playing = v;
-        if v {
+        if self.playing != v {
+            self.playing = v;
             self.last = None;
         }
     }
@@ -65,6 +65,8 @@ impl Playback {
         }
         self.frame = n;
         self.elapsed = Duration::ZERO;
+        // Do not apply time elapsed before the seek to the new frame.
+        self.last = None;
         true
     }
     pub fn tick(&mut self, now: Instant) -> bool {

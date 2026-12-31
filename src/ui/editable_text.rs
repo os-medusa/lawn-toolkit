@@ -231,7 +231,12 @@ impl EditableText {
         self.current.text.replace_range(range, s);
         self.revision += 1;
         self.update_boundaries();
-        self.current.cursor = cursor;
+        // Replacing text can join the two adjacent graphemes, so the
+        // insertion endpoint may no longer be a valid caret boundary.
+        // Move to the end of the resulting cluster rather than leaving
+        // a cursor that subsequent navigation and deletion cannot use.
+        let next = self.graphemes.partition_point(|&p| p < cursor);
+        self.current.cursor = self.graphemes[next];
         self.current.anchor = self.cursor();
         self.history.truncate(self.undo_index + 1);
         if edit == Edit::Typing && self.last_edit == Edit::Typing && self.undo_index > 0 {

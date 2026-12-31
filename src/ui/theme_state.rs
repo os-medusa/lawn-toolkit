@@ -40,6 +40,8 @@ pub fn init(cx: &mut App) {
         // Guard the complete Base init, not only the theme global: repeated
         // registration would replace the focus trap or duplicate key bindings.
         gpui_base::init(cx);
+        super::text_field_view::init(cx);
+        super::menu::native::init(cx);
         cx.set_global(ThemeState::default());
         super::base_theme::sync(cx);
     }

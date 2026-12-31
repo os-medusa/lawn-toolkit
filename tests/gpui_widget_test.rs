@@ -186,3 +186,30 @@ fn busy_indicator_renders_refresh_glyph_and_tracks_native_frame_clock() {
     window.draw();
     assert!((window.read(|busy, _| busy.angle()) - 90.).abs() < 0.01);
 }
+
+#[test]
+fn regression_slider_preserves_primary_drag_and_cancels_when_disabled() {
+    use lawn_toolkit::ui::slider::Slider;
+    let mut app = TestApp::new();
+    let mut window = host(&mut app, |_, _| Slider::new());
+    let entity = window.read(|host, _| host.child.clone());
+    let point_at = |x| point(px(x), px(12.));
+    window.simulate_mouse_move(point_at(50.));
+    window.draw();
+    window.simulate_mouse_down(point_at(50.), MouseButton::Left);
+    assert!(app.read_entity(&entity, |s, _| s.is_pressed()));
+    window.simulate_mouse_up(point_at(50.), MouseButton::Right);
+    assert!(app.read_entity(&entity, |s, _| s.is_pressed()));
+    window.simulate_mouse_move(point_at(160.));
+    let value = app.read_entity(&entity, |s, _| s.value());
+    assert!(value > 0.5);
+    app.update_entity(&entity, |s, cx| {
+        s.set_enabled(false);
+        cx.notify();
+    });
+    window.draw();
+    assert!(!app.read_entity(&entity, |s, _| s.is_pressed()));
+    window.simulate_mouse_move(point_at(20.));
+    window.simulate_mouse_up(point_at(20.), MouseButton::Left);
+    assert_eq!(app.read_entity(&entity, |s, _| s.value()), value);
+}

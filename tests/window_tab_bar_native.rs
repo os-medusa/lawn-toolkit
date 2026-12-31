@@ -210,3 +210,17 @@ fn lone_tab_stays_put_but_can_still_detach() {
         &[E::DetachRequested(0, PointF { x: 300., y: 70. })]
     );
 }
+
+#[test]
+fn regression_native_tab_drag_only_ends_with_its_original_button() {
+    let mut h = Host::new(660., 3);
+    h.w.simulate_mouse_move(pt(100., 15.));
+    h.w.draw();
+    h.w.simulate_mouse_down(pt(100., 15.), MouseButton::Left);
+    h.w.simulate_mouse_move(pt(350., 15.));
+    h.w.simulate_mouse_down(pt(350., 15.), MouseButton::Right);
+    h.w.simulate_mouse_up(pt(350., 15.), MouseButton::Right);
+    assert!(h.events.borrow().is_empty());
+    h.w.simulate_mouse_up(pt(350., 15.), MouseButton::Left);
+    assert_eq!(&*h.events.borrow(), &[E::MoveRequested(0, 1)]);
+}

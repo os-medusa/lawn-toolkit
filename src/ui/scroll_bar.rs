@@ -66,6 +66,9 @@ impl ScrollBar {
         self.viewport = viewport;
         self.content = content;
         self.position = position;
+        if !self.is_needed() {
+            self.pointer_release();
+        }
     }
     pub fn set_padding(&mut self, start: f64, end: f64) {
         self.start_padding = start;
@@ -159,7 +162,7 @@ impl ScrollBar {
         self.hovered = false;
     }
     pub fn pointer_press(&mut self, point: PointF, left_button: bool, length: f64) -> Option<f64> {
-        if !left_button || !self.is_needed() {
+        if !left_button || !self.is_needed() || self.dragging {
             return None;
         }
         let point = self.along(point);

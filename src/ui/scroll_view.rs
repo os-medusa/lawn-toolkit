@@ -54,6 +54,11 @@ mod native {
                 hide_timer: None,
             }))
         }
+        fn cancel_interaction(&mut self) {
+            self.bar.pointer_release();
+            self.bar.pointer_leave();
+            self.hide_timer = None;
+        }
     }
 
     /// Keep one instance per viewport across renders. Call `ui::init` once in
@@ -143,6 +148,12 @@ mod native {
         pub fn set_scroll_directions(&mut self, horizontal: bool, vertical: bool) {
             self.horizontal = horizontal;
             self.vertical = vertical;
+            if !horizontal {
+                self.horizontal_bar.borrow_mut().cancel_interaction();
+            }
+            if !vertical {
+                self.vertical_bar.borrow_mut().cancel_interaction();
+            }
         }
         pub fn set_vertical_bar_padding(&mut self, top: f64, bottom: f64) {
             self.vertical_bar_top = top;
@@ -156,20 +167,26 @@ mod native {
         }
         pub fn set_bars_below_content(&mut self, below: bool) {
             self.bars_below = below;
+            if below {
+                self.vertical_bar.borrow_mut().cancel_interaction();
+                self.horizontal_bar.borrow_mut().cancel_interaction();
+            }
         }
         pub fn set_vertical_bar_policy(&mut self, policy: BarPolicy) {
             self.vertical_policy = policy;
-            self.vertical_bar
-                .borrow_mut()
-                .bar
-                .set_always_shown(policy == BarPolicy::AlwaysOn);
+            let mut bar = self.vertical_bar.borrow_mut();
+            bar.bar.set_always_shown(policy == BarPolicy::AlwaysOn);
+            if policy == BarPolicy::AlwaysOff {
+                bar.cancel_interaction();
+            }
         }
         pub fn set_horizontal_bar_policy(&mut self, policy: BarPolicy) {
             self.horizontal_policy = policy;
-            self.horizontal_bar
-                .borrow_mut()
-                .bar
-                .set_always_shown(policy == BarPolicy::AlwaysOn);
+            let mut bar = self.horizontal_bar.borrow_mut();
+            bar.bar.set_always_shown(policy == BarPolicy::AlwaysOn);
+            if policy == BarPolicy::AlwaysOff {
+                bar.cancel_interaction();
+            }
         }
         pub fn set_bar_dark_mode(&mut self, dark: Option<bool>) {
             self.vertical_bar.borrow_mut().bar.set_dark_mode(dark);
@@ -461,8 +478,8 @@ mod native {
                         cx.stop_propagation();
                     }
                 });
-                window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
-                    if !phase.bubble() {
+                window.on_mouse_event(move |e: &MouseUpEvent, phase, _, cx| {
+                    if !phase.bubble() || e.button != MouseButton::Left {
                         return;
                     }
                     let mut state = bar.borrow_mut();

@@ -207,3 +207,29 @@ fn search_public_style_options_and_margins() {
     s.set_glyph_color(None);
     assert!(s.style.fill.is_none() && s.style.glyph_color.is_none());
 }
+
+#[test]
+fn regression_edit_resegments_adjacent_unicode_clusters() {
+    // Adding a base before a standalone combining mark joins both into one
+    // cluster. The caret must not remain inside that new cluster.
+    let mut field = TextField::new("\u{301}");
+    field.move_cursor(Movement::Home, false, false);
+    assert!(field.insert("e", true));
+    assert_eq!(field.text(), "e\u{301}");
+    assert_eq!(field.cursor_position(), field.text().len());
+    assert!(field.delete(true, false));
+    assert_eq!(field.text(), "");
+
+    // Removing a separator joins the two regional indicators into one flag.
+    field.set_text("🇦x🇧");
+    field.select("🇦".len(), "🇦x".len());
+    assert!(field.delete(true, false));
+    assert_eq!(field.text(), "🇦🇧");
+    assert_eq!(field.cursor_position(), field.text().len());
+    assert!(field.undo());
+    assert_eq!(field.text(), "🇦x🇧");
+    assert!(field.redo());
+    assert_eq!(field.cursor_position(), field.text().len());
+    assert!(field.delete(true, false));
+    assert_eq!(field.text(), "");
+}

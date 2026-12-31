@@ -357,6 +357,9 @@ impl Render for WindowTabBar {
                                 return;
                             };
                             v.update(cx, |this, cx| {
+                                if this.press.is_none_or(|press| press.button != button) {
+                                    return;
+                                }
                                 if let Some(event) = this.pointer_release(
                                     local(e.position, bounds),
                                     pos(e.position),

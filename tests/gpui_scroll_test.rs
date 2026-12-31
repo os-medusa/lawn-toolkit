@@ -131,3 +131,32 @@ fn horizontal_viewport_preserves_intrinsic_content_width() {
         PointF { x: 301., y: 0. }
     );
 }
+
+#[test]
+fn regression_hidden_scrollbar_does_not_resume_capture_after_reshow() {
+    let mut app = TestApp::new();
+    let mut w = fixture(&mut app);
+    let p = |y| point(px(196.), px(y));
+    w.simulate_mouse_move(p(41.));
+    w.draw();
+    w.simulate_mouse_down(p(41.), MouseButton::Left);
+    w.draw();
+    w.simulate_mouse_up(p(41.), MouseButton::Right);
+    w.simulate_mouse_move(p(53.));
+    w.draw();
+    assert_eq!(w.read(|v, _| v.view.scroll_position().y), 450.);
+    w.update(|v, _, cx| {
+        v.view.set_vertical_bar_policy(BarPolicy::AlwaysOff);
+        cx.notify();
+    });
+    w.draw();
+    w.simulate_mouse_up(p(53.), MouseButton::Left);
+    w.update(|v, _, cx| {
+        v.view.set_vertical_bar_policy(BarPolicy::AsNeeded);
+        cx.notify();
+    });
+    w.draw();
+    w.simulate_mouse_move(p(65.));
+    w.draw();
+    assert_eq!(w.read(|v, _| v.view.scroll_position().y), 450.);
+}

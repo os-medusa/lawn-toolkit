@@ -20,6 +20,15 @@ use std::{
 mod area_impl;
 use area_impl::NativeArea;
 
+// GPUI dispatches key bindings before raw key handlers. A focused single-line
+// editor must own its acceptance action even inside a Base Combobox/Select,
+// rather than letting an ancestor's Confirm action open the menu.
+gpui::actions!(lawn_text_field, [Accept]);
+
+pub(super) fn init(cx: &mut App) {
+    cx.bind_keys([KeyBinding::new("enter", Accept, Some("LawnTextField"))]);
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TextFieldEvent {
     Changed,
@@ -697,6 +706,17 @@ impl TextFieldView {
         w.prevent_default();
         cx.stop_propagation();
     }
+    fn accept(&mut self, _: &Accept, w: &mut Window, cx: &mut Context<Self>) {
+        if !self.field.enabled || !self.focus.is_focused(w) || self.context_menu_open.get() {
+            cx.propagate();
+            return;
+        }
+        let revision = self.field.revision();
+        self.navigation("enter", Modifiers::default(), w, cx);
+        self.edited(revision, w, cx);
+        w.prevent_default();
+        cx.stop_propagation();
+    }
     fn navigation(
         &mut self,
         k: &str,
@@ -944,6 +964,12 @@ impl Render for TextFieldView {
             .on_mouse_down(MouseButton::Right, cx.listener(Self::context_press))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::release))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::release))
+            // The editing popup is a descendant of this view. When it owns
+            // focus its navigation must not be shadowed by our key binding.
+            .when(!self.context_menu_open.get(), |el| {
+                el.key_context("LawnTextField")
+                    .on_action(cx.listener(Self::accept))
+            })
             .on_key_down(cx.listener(Self::key));
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
         {

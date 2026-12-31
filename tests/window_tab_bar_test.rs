@@ -96,3 +96,51 @@ fn pressed_document_survives_removal_and_slow_drag_scrolls_from_the_edge() {
         Some(E::MoveRequested(0, 2))
     ));
 }
+
+#[test]
+fn regression_tab_drag_ignores_unrelated_button_release() {
+    use lawn_toolkit::ui::window_tab_bar::{TabPointerButton as B, WindowTabEvent as E};
+    let at = |x| PointF { x, y: 15. };
+    let mut bar = hosted(660., 3);
+    assert!(bar.pointer_press(at(100.), B::Left));
+    bar.pointer_move(at(350.), at(350.));
+    assert!(!bar.pointer_press(at(350.), B::Right));
+    assert_eq!(bar.pointer_release(at(350.), at(350.), B::Right), None);
+    assert_eq!(
+        bar.pointer_release(at(350.), at(350.), B::Left),
+        Some(E::MoveRequested(0, 1))
+    );
+}
+
+#[test]
+fn regression_tab_click_survives_unrelated_button_release() {
+    use lawn_toolkit::ui::window_tab_bar::{TabPointerButton as B, WindowTabEvent as E};
+    let at = PointF { x: 350., y: 15. };
+    let mut bar = hosted(660., 3);
+    assert!(bar.pointer_press(at, B::Left));
+    assert_eq!(bar.pointer_release(at, at, B::Right), None);
+    assert_eq!(
+        bar.pointer_release(at, at, B::Left),
+        Some(E::CurrentChanged(1))
+    );
+}
+
+#[test]
+fn regression_tab_drag_follows_document_across_external_reorder() {
+    use lawn_toolkit::ui::window_tab_bar::{TabPointerButton as B, WindowTabEvent as E};
+    let at = |x| PointF { x, y: 15. };
+    let mut bar = hosted(660., 3);
+    assert!(bar.pointer_press(at(330.), B::Left));
+    assert_eq!(
+        bar.pointer_move(at(550.), at(550.)),
+        vec![E::CurrentChanged(1)]
+    );
+    // A model update from the application moves another tab while the
+    // pointer gesture is active. The dragged document is still "1".
+    bar.move_tab(0, 2);
+    assert_eq!(bar.tab_title(0), "1");
+    assert_eq!(
+        bar.pointer_release(at(550.), at(550.), B::Left),
+        Some(E::MoveRequested(0, 2))
+    );
+}

@@ -319,13 +319,23 @@ impl WindowTabBar {
         }
         let tab = self.tabs.remove(from);
         self.tabs.insert(to, tab);
-        if self.current == from {
-            self.current = to;
-        } else if from < self.current && to >= self.current {
-            self.current -= 1;
-        } else if from > self.current && to <= self.current {
-            self.current += 1;
-        }
+        // Every document-owned index must follow the same permutation.
+        // A captured press stores a stable tab ID, but its animated drag
+        // and detaching slot also need remapping as the app changes order.
+        let remap = |index| {
+            if index == from {
+                to
+            } else if from < index && to >= index {
+                index - 1
+            } else if from > index && to <= index {
+                index + 1
+            } else {
+                index
+            }
+        };
+        self.current = remap(self.current);
+        self.drag = self.drag.map(remap);
+        self.leaving = self.leaving.map(remap);
         self.update_slots();
     }
     pub fn set_current_index(&mut self, i: usize) {
@@ -522,6 +532,10 @@ impl WindowTabBar {
     }
     /// Platform-neutral pointer entry point. Coordinates are local to the tab bar.
     pub fn pointer_press(&mut self, p: PointF, button: TabPointerButton) -> bool {
+        // Preserve the original pointer owner until its matching release.
+        if self.press.is_some() {
+            return false;
+        }
         self.hover_at(p, true);
         let Some(i) = self.hovered else { return false };
         if self.editing == Some(self.tabs[i].id) {
@@ -614,6 +628,9 @@ impl WindowTabBar {
         window_p: PointF,
         button: TabPointerButton,
     ) -> Option<WindowTabEvent> {
+        if self.press?.button != button {
+            return None;
+        }
         let press = self.press.take()?;
         let i = self.index(press.id)?;
         if press.detached {
@@ -637,7 +654,7 @@ impl WindowTabBar {
             self.update_slots();
             return Some(WindowTabEvent::MoveRequested(from, to));
         }
-        if button != press.button || !self.tab_rect(i).contains(p) {
+        if !self.tab_rect(i).contains(p) {
             return None;
         }
         if press.close {

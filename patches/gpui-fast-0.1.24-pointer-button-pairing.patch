@@ -1,0 +1,37 @@
+--- a/src/elements/div.rs
++++ b/src/elements/div.rs
+@@ -3147,7 +3147,10 @@
+                             && (event.button == MouseButton::Left || has_aux_click_listeners)
+                             && hitbox.is_hovered(window)
+                         {
+-                            *pending_mouse_down.borrow_mut() = Some(event.clone());
++                            let mut pending = pending_mouse_down.borrow_mut();
++                            if pending.is_none() {
++                                *pending = Some(event.clone());
++                            }
+                         }
+                     }
+                 });
+@@ -3273,9 +3276,20 @@
+                         // propagation.
+                         DispatchPhase::Capture => {
+                             let mut pending_mouse_down = pending_mouse_down.borrow_mut();
+-                            if pending_mouse_down.is_some() && hitbox.is_hovered(window) {
++                            // A release from another button cannot complete
++                            // or cancel the original press. Also discard an
++                            // event captured during an earlier dispatch whose
++                            // bubble phase was stopped.
++                            captured_mouse_down = None;
++                            if !pending_mouse_down
++                                .as_ref()
++                                .is_some_and(|down| down.button == event.button)
++                            {
++                                return;
++                            }
++                            if hitbox.is_hovered(window) {
+                                 captured_mouse_down = pending_mouse_down.take();
+-                            } else if pending_mouse_down.is_some() {
++                            } else {
+                                 // Clear the pending mouse down event (without firing click handlers)
+                                 // if the hitbox is not being hovered.
+                                 // This avoids dragging elements that changed their position
