@@ -1,0 +1,466 @@
+--- a/src/fast/composition.rs
++++ b/src/fast/composition.rs
+@@ -1519,6 +1519,7 @@
+ 
+ /// Presents the frame on the window, leaving out the operations `popups`.
+ fn present_window(window: &mut Window, popups: Option<&[Range<usize>]>) {
++    let feedback = window.rendered_frame.presentation.take();
+     let state = window.fast_composition.0.clone();
+     let splits = {
+         let state = state.borrow();
+@@ -1538,9 +1539,13 @@
+         } else {
+             None
+         };
+-        window
+-            .platform_window
+-            .draw(ordered.as_ref().unwrap_or(&frame.scene));
++        let scene = ordered.as_ref().unwrap_or(&frame.scene);
++        match feedback {
++            Some(request) => window
++                .platform_window
++                .draw_with_presentation(scene, request),
++            None => window.platform_window.draw(scene),
++        }
+         return;
+     }
+     synchronize_geometry(window);
+@@ -1562,11 +1567,13 @@
+     if let Some(popups) = popups {
+         crate::fast::beyond_window::present::leave_out(&mut layers, popups);
+     }
+-    window.platform_window.draw_composed(ComposedScene::new(
+-        scene,
+-        layers,
+-        &window.rendered_frame.fast_composition_input,
+-    ));
++    let scene = ComposedScene::new(scene, layers, &window.rendered_frame.fast_composition_input);
++    match feedback {
++        Some(request) => window
++            .platform_window
++            .draw_composed_with_presentation(scene, request),
++        None => window.platform_window.draw_composed(scene),
++    }
+ }
+ 
+ /// Visibility and ancestor clips come from the existing managed surface tree.
+--- a/src/platform.rs
++++ b/src/platform.rs
+@@ -3,6 +3,7 @@
+ mod keyboard;
+ mod keystroke;
+ mod platform_info;
++mod presentation;
+ 
+ #[cfg(all(any(target_os = "linux", target_os = "freebsd"), feature = "wayland"))]
+ #[expect(missing_docs)]
+@@ -69,6 +70,7 @@
+ pub use app_menu::*;
+ pub use keyboard::*;
+ pub use keystroke::*;
++pub use presentation::*;
+ 
+ /// Whether the platform is presenting a window's frames.
+ ///
+@@ -1332,6 +1334,25 @@
+     }
+     fn on_appearance_changed(&self, callback: Box<dyn FnMut()>);
+     fn on_button_layout_changed(&self, _callback: Box<dyn FnMut()>) {}
++    /// Current native surface incarnation, if presentation feedback is available.
++    fn presentation_surface(&self) -> Option<PresentationSurface> {
++        None
++    }
++    /// Draw this scene normally and report evidence only for its own submission.
++    fn draw_with_presentation(&self, scene: &Scene, request: FramePresentationRequest) {
++        request.complete(FramePresentationOutcome::Unavailable);
++        self.draw(scene);
++    }
++    /// Like `draw_with_presentation`, for a scene split across platform surfaces.
++    /// The receipt refers only to the window surface's commit.
++    fn draw_composed_with_presentation(
++        &self,
++        scene: crate::fast::composition::ComposedScene<'_>,
++        request: FramePresentationRequest,
++    ) {
++        request.complete(FramePresentationOutcome::Unavailable);
++        self.draw_composed(scene);
++    }
+     fn draw(&self, scene: &Scene);
+     fn draw_composed(&self, scene: crate::fast::composition::ComposedScene<'_>) {
+         crate::fast::composition::draw_uncomposed(self, scene)
+--- /dev/null
++++ b/src/platform/presentation.rs
+@@ -0,0 +1,248 @@
++//! One-shot feedback for content sent to a window's own native surface.
++
++use futures::{FutureExt as _, channel::oneshot, future::Shared};
++use std::{
++    fmt,
++    future::Future,
++    pin::Pin,
++    task::{Context, Poll},
++};
++
++/// Native identity, distinct even when a backend recycles the same surface handle.
++#[derive(Clone)]
++pub struct PresentationSurface(Shared<oneshot::Receiver<()>>);
++
++impl PartialEq for PresentationSurface {
++    fn eq(&self, other: &Self) -> bool {
++        // Identity handles are never polled; receipts poll a separate clone.
++        self.0.ptr_eq(&other.0)
++    }
++}
++impl Eq for PresentationSurface {}
++
++impl fmt::Debug for PresentationSurface {
++    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
++        f.write_str("PresentationSurface(..)")
++    }
++}
++
++/// Keep one owner per native surface. Dropping it cancels even receipts whose
++/// frames are still being prepared, without waiting for another draw.
++pub struct PresentationSurfaceOwner {
++    surface: PresentationSurface,
++    _lifetime: oneshot::Sender<()>,
++}
++
++impl PresentationSurfaceOwner {
++    /// Starts a new surface incarnation.
++    pub fn new() -> Self {
++        let (lifetime, ended) = oneshot::channel();
++        Self {
++            surface: PresentationSurface(ended.shared()),
++            _lifetime: lifetime,
++        }
++    }
++
++    /// An opaque identity that does not keep this incarnation alive.
++    pub fn surface(&self) -> PresentationSurface {
++        self.surface.clone()
++    }
++}
++
++impl Default for PresentationSurfaceOwner {
++    fn default() -> Self {
++        Self::new()
++    }
++}
++
++/// Terminal result for the single frame that registered the receipt.
++#[derive(Clone, Copy, Debug, Eq, PartialEq)]
++pub enum FramePresentationOutcome {
++    /// The display server confirmed presentation of this specific submission.
++    Presented {
++        /// Output reported by the display server, never inferred from window
++        /// geometry. `None` means unknown. A display ID alone does not prove
++        /// current output membership or an unchanged output configuration.
++        output: Option<crate::DisplayId>,
++    },
++    /// The display server explicitly discarded this specific submission.
++    Discarded,
++    /// This rendering path cannot provide presentation feedback.
++    Unavailable,
++    /// Local tracking ended without an attributable result (for example, a
++    /// superseded frame, an ambiguous commit, or a retired surface). This
++    /// does not assert that the display server discarded the frame.
++    Cancelled,
++}
++
++/// Why no receipt could be registered.
++#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
++pub enum FramePresentationError {
++    /// There is no scene being authored; does not subscribe to a later scene.
++    #[error("frame presentation must be requested while rendering a window")]
++    NotDrawing,
++    /// The platform or current surface does not offer presentation feedback.
++    #[error("native presentation feedback is unavailable")]
++    Unsupported,
++}
++
++/// A single observation of the frame being authored. This does not request a redraw.
++/// Distinct authored frames never share a receipt, even when their pixels match.
++#[must_use = "await the receipt for the display server's result"]
++pub struct FramePresentation {
++    surface: PresentationSurface,
++    ended: Shared<oneshot::Receiver<()>>,
++    feedback: oneshot::Receiver<FramePresentationOutcome>,
++}
++
++impl FramePresentation {
++    /// The native surface instance on which this frame may be presented.
++    pub fn surface(&self) -> &PresentationSurface {
++        &self.surface
++    }
++}
++
++impl Future for FramePresentation {
++    type Output = FramePresentationOutcome;
++
++    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
++        let this = self.get_mut();
++        if Pin::new(&mut this.ended).poll(cx).is_ready() {
++            return Poll::Ready(FramePresentationOutcome::Cancelled);
++        }
++        Pin::new(&mut this.feedback)
++            .poll(cx)
++            .map(|result| result.unwrap_or(FramePresentationOutcome::Cancelled))
++    }
++}
++
++/// Platform-side completion for exactly one scene. Dropping it cancels all
++/// observers. Never carry this request over to a later commit after a failed draw.
++pub struct FramePresentationRequest {
++    surface: PresentationSurface,
++    observers: Vec<oneshot::Sender<FramePresentationOutcome>>,
++}
++
++impl FramePresentationRequest {
++    pub(crate) fn observe(
++        slot: &mut Option<Self>,
++        surface: PresentationSurface,
++    ) -> FramePresentation {
++        if slot
++            .as_ref()
++            .is_some_and(|request| request.surface != surface)
++        {
++            *slot = None;
++        }
++        let (send, feedback) = oneshot::channel();
++        slot.get_or_insert_with(|| Self {
++            surface: surface.clone(),
++            observers: Vec::new(),
++        })
++        .observers
++        .push(send);
++        FramePresentation {
++            ended: surface.0.clone(),
++            surface,
++            feedback,
++        }
++    }
++
++    /// The exact surface chosen while authoring the scene.
++    pub fn surface(&self) -> &PresentationSurface {
++        &self.surface
++    }
++
++    /// Completes the request once. Only native presentation evidence is positive.
++    pub fn complete(self, outcome: FramePresentationOutcome) {
++        for observer in self.observers {
++            let _ = observer.send(outcome);
++        }
++    }
++
++    pub(crate) fn count(&self) -> usize {
++        self.observers.len()
++    }
++
++    pub(crate) fn rollback(slot: &mut Option<Self>, count: usize) {
++        if count == 0 {
++            *slot = None;
++        } else if let Some(request) = slot {
++            request.observers.truncate(count);
++        }
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn exact_scene_outcomes_can_arrive_in_reverse_order() {
++        let owner = PresentationSurfaceOwner::new();
++        let mut older = None;
++        let mut newer = None;
++        let old = FramePresentationRequest::observe(&mut older, owner.surface());
++        let new = FramePresentationRequest::observe(&mut newer, owner.surface());
++
++        let presented = FramePresentationOutcome::Presented {
++            output: Some(crate::DisplayId::new(14)),
++        };
++        newer.unwrap().complete(presented);
++        assert_eq!(new.now_or_never(), Some(presented));
++        older.unwrap().complete(FramePresentationOutcome::Discarded);
++        assert_eq!(
++            old.now_or_never(),
++            Some(FramePresentationOutcome::Discarded)
++        );
++    }
++
++    #[test]
++    fn superseded_or_rolled_back_observers_do_not_follow_the_next_submission() {
++        let owner = PresentationSurfaceOwner::new();
++        let mut frame = None;
++        let discarded_scene = FramePresentationRequest::observe(&mut frame, owner.surface());
++        drop(frame.take()); // Cleared unpublished Frame
++        let kept = FramePresentationRequest::observe(&mut frame, owner.surface());
++        let retry = FramePresentationRequest::observe(&mut frame, owner.surface());
++        FramePresentationRequest::rollback(&mut frame, 1);
++        frame
++            .unwrap()
++            .complete(FramePresentationOutcome::Presented { output: None });
++        assert_eq!(
++            kept.now_or_never(),
++            Some(FramePresentationOutcome::Presented { output: None })
++        );
++        for receipt in [retry, discarded_scene] {
++            assert_eq!(
++                receipt.now_or_never(),
++                Some(FramePresentationOutcome::Cancelled)
++            );
++        }
++    }
++
++    #[test]
++    fn destroyed_surface_cancels_inflight_and_unconsumed_positive_feedback() {
++        let owner = PresentationSurfaceOwner::new();
++        let replacement = PresentationSurfaceOwner::new();
++        let mut inflight = None;
++        let mut completed = None;
++        let pending = FramePresentationRequest::observe(&mut inflight, owner.surface());
++        let old = FramePresentationRequest::observe(&mut completed, owner.surface());
++        assert_ne!(old.surface(), &replacement.surface());
++        completed
++            .unwrap()
++            .complete(FramePresentationOutcome::Presented { output: None });
++        drop(owner);
++        for receipt in [pending, old] {
++            assert_eq!(
++                receipt.now_or_never(),
++                Some(FramePresentationOutcome::Cancelled)
++            );
++        }
++        // Late protocol delivery has no effect on another incarnation.
++        inflight
++            .unwrap()
++            .complete(FramePresentationOutcome::Presented { output: None });
++    }
++}
+--- a/src/window.rs
++++ b/src/window.rs
+@@ -1073,6 +1073,7 @@
+     pub(crate) mouse_listeners: Vec<Option<AnyMouseListener>>,
+     pub(crate) dispatch_tree: DispatchTree,
+     pub(crate) scene: Scene,
++    pub(crate) presentation: Option<crate::FramePresentationRequest>,
+     pub(crate) fast_composition_starts: crate::fast::composition::SurfaceStarts,
+     pub(crate) fast_composition_input: crate::fast::composition::SurfaceInput,
+     pub(crate) hitboxes: Vec<Hitbox>,
+@@ -1136,6 +1137,7 @@
+             mouse_listeners: Vec::new(),
+             dispatch_tree,
+             scene: Scene::default(),
++            presentation: None,
+             fast_composition_starts: crate::fast::composition::SurfaceStarts::default(),
+             fast_composition_input: crate::fast::composition::SurfaceInput::default(),
+             hitboxes: Vec::new(),
+@@ -1167,6 +1169,7 @@
+         self.mouse_listeners.clear();
+         self.dispatch_tree.clear();
+         self.scene.clear();
++        self.presentation = None;
+         crate::fast::composition::SurfaceStarts::clear(&mut self.fast_composition_starts);
+         self.input_handlers.clear();
+         self.tooltip_requests.clear();
+@@ -5181,6 +5184,34 @@
+         result
+     }
+ 
++    /// The window's current native surface incarnation, if feedback is supported.
++    pub fn presentation_surface(&self) -> Option<crate::PresentationSurface> {
++        self.platform_window.presentation_surface()
++    }
++
++    /// While authoring a frame, observe its submission to this window's own
++    /// surface. Call from the root view's render or from prepaint/paint.
++    /// This assumes GPUI owns commits to this surface. Do not independently
++    /// attach or commit buffers using its raw window handle. The receipt
++    /// does not establish visibility of an individual widget or child popup.
++    pub fn frame_presentation(
++        &mut self,
++    ) -> Result<crate::FramePresentation, crate::FramePresentationError> {
++        if !matches!(
++            self.invalidator.inner.borrow().draw_phase,
++            DrawPhase::Prepaint | DrawPhase::Paint
++        ) {
++            return Err(crate::FramePresentationError::NotDrawing);
++        }
++        let surface = self
++            .presentation_surface()
++            .ok_or(crate::FramePresentationError::Unsupported)?;
++        Ok(crate::FramePresentationRequest::observe(
++            &mut self.next_frame.presentation,
++            surface,
++        ))
++    }
++
+     /// Perform prepaint on child elements in a "retryable" manner, so that any side effects
+     /// of prepaints can be discarded before prepainting again. This is used to support autoscroll
+     /// where we need to prepaint children to detect the autoscroll bounds, then adjust the
+@@ -5190,9 +5221,15 @@
+         self.invalidator.debug_assert_prepaint();
+         let index = self.prepaint_index();
+         let a11y = crate::fast::a11y::checkpoint(self);
++        let observers = self
++            .next_frame
++            .presentation
++            .as_ref()
++            .map_or(0, crate::FramePresentationRequest::count);
+         let result = f(self);
+         if result.is_err() {
+             crate::fast::a11y::rollback(self, a11y, index.fast_a11y_index);
++            crate::FramePresentationRequest::rollback(&mut self.next_frame.presentation, observers);
+             self.next_frame.hitboxes.truncate(index.hitboxes_index);
+             self.next_frame
+                 .tooltip_requests
+@@ -10470,6 +10507,47 @@
+     }
+ 
+     #[gpui::test]
++    fn a_superseded_scene_and_an_untracked_draw_never_confirm_presentation(
++        cx: &mut TestAppContext,
++    ) {
++        use crate::{
++            FramePresentationError, FramePresentationOutcome, FramePresentationRequest,
++            PresentationSurfaceOwner,
++        };
++        use futures::FutureExt as _;
++
++        let handle = cx.add_window(|_, _| Empty);
++        cx.update_window(handle.into(), |_, window, cx| {
++            assert!(matches!(
++                window.frame_presentation(),
++                Err(FramePresentationError::NotDrawing)
++            ));
++            let owner = PresentationSurfaceOwner::new();
++            let stale = FramePresentationRequest::observe(
++                &mut window.rendered_frame.presentation,
++                owner.surface(),
++            );
++            window.draw(cx).clear(cx);
++            assert_eq!(
++                stale.now_or_never(),
++                Some(FramePresentationOutcome::Cancelled)
++            );
++            let current = FramePresentationRequest::observe(
++                &mut window.rendered_frame.presentation,
++                owner.surface(),
++            );
++            // The mock platform has no presentation protocol. A successful draw
++            // through the default hook is explicitly not positive evidence.
++            window.present();
++            assert_eq!(
++                current.now_or_never(),
++                Some(FramePresentationOutcome::Unavailable)
++            );
++        })
++        .unwrap();
++    }
++
++    #[gpui::test]
+     fn pending_presentation_wakes_a_parked_render_loop(cx: &mut TestAppContext) {
+         let window = cx.add_window(|_, _| Empty);
+         let test_window = cx.test_window(window.into());

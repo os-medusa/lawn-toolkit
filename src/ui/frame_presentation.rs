@@ -4,7 +4,8 @@ use gpui::{DisplayId, PresentationSurface, Window};
 pub use gpui::{FramePresentationError, FramePresentationOutcome};
 use std::future::Future;
 
-/// Register during the render of the content identified by `content`. The pin
+/// Register in the root view of the role that owns the submitted surface.
+/// The window receipt does not prove visibility of a child, popup or widget. The pin
 /// must change when that role's content, configure, output or session changes.
 /// Pass an output for an output-specific role. Its positive result requires
 /// a matching compositor-reported output; a numeric ID is not an incarnation.
