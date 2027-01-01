@@ -11,7 +11,8 @@ import tempfile
 import urllib.request
 
 # Runtime source: GPUI Fast v0.1.24 (b1e7ad51e41173c6a7919c71bf0c7179395629e1)
-# plus presentation, exact-output and LayerShell configure support through e24b2845c024bfcc19965ec76d67c0eb5ec8f861.
+# plus native presentation, output, configure and host lifecycle through
+# fbff493070578059069b68b6ded3422dcfe2306d (GPU hint on the rendering connection).
 # Standalone real-Wayland CI examples are not distributed in the registry overlay.
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = "0.1.24"

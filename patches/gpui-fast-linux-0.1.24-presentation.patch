@@ -48,11 +48,15 @@
  /// `PlatformWindow::enable_window_composition`: composition needs
 --- a/src/fast/mod.rs
 +++ b/src/fast/mod.rs
-@@ -14,6 +14,12 @@
+@@ -14,6 +14,16 @@
  #[cfg(feature = "wayland")]
  pub(crate) mod wayland_connection;
  #[cfg(feature = "wayland")]
++pub(crate) mod wayland_gpu_hint;
++#[cfg(feature = "wayland")]
 +pub(crate) mod wayland_layer_output;
++#[cfg(feature = "wayland")]
++pub(crate) mod wayland_lifecycle;
 +#[cfg(feature = "wayland")]
 +pub(crate) mod wayland_outputs;
 +#[cfg(feature = "wayland")]
@@ -61,6 +65,124 @@
  pub(crate) mod wayland_viewport;
  #[cfg(feature = "wayland")]
  pub(crate) mod wayland_wheel;
+--- a/src/fast/wayland_connection.rs
++++ b/src/fast/wayland_connection.rs
+@@ -88,6 +88,8 @@
+     fn a_protocol_error_ends_the_event_loop() {
+         let (client, mut server) = UnixStream::pair().unwrap();
+         let connection = Connection::from_socket(client).unwrap();
++        let (_owner, observed) = crate::fast::wayland_lifecycle::host(&connection);
++        assert!(observed.is_current());
+         let queue = connection.new_event_queue::<State>();
+         let _registry = connection.display().get_registry(&queue.handle(), ());
+         connection.flush().unwrap();
+@@ -105,6 +107,10 @@
+                 .is_err()
+         });
+         assert!(ended, "the event loop kept running on a broken connection");
++        assert!(
++            !observed.is_current(),
++            "retained host ignored a known backend error"
++        );
+         drop(server);
+     }
+ }
+--- /dev/null
++++ b/src/fast/wayland_gpu_hint.rs
+@@ -0,0 +1,93 @@
++//! Sample the compositor's preferred GPU on the connection that will render,
++//! including when its inherited socket does not match `WAYLAND_DISPLAY`.
++
++use crate::linux::WaylandClientStatePtr;
++use anyhow::Context as _;
++use std::sync::Mutex;
++use wayland_client::{
++    Connection, Dispatch, Proxy, QueueHandle, delegate_noop, globals::GlobalList,
++};
++use wayland_protocols::wp::linux_dmabuf::zv1::client::{
++    zwp_linux_dmabuf_feedback_v1::{Event, ZwpLinuxDmabufFeedbackV1},
++    zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1,
++};
++
++/// A startup-only feedback object, including when a later attach step fails.
++pub(crate) struct Probe(ZwpLinuxDmabufFeedbackV1);
++
++impl Drop for Probe {
++    fn drop(&mut self) {
++        self.0.destroy();
++    }
++}
++
++#[derive(Default)]
++struct Device {
++    pending: Option<u64>,
++    complete: Option<u64>,
++}
++
++impl Device {
++    fn observe(&mut self, event: Event) {
++        match event {
++            Event::MainDevice { device } => {
++                self.pending = device.as_slice().try_into().ok().map(u64::from_ne_bytes);
++            }
++            Event::Done => self.complete = self.pending.take(),
++            _ => {}
++        }
++    }
++}
++
++pub(crate) fn request(
++    globals: &GlobalList,
++    qh: &QueueHandle<WaylandClientStatePtr>,
++) -> Option<Probe> {
++    let factory: ZwpLinuxDmabufV1 = globals.bind(qh, 4..=4, ()).ok()?;
++    let feedback = factory.get_default_feedback(qh, Mutex::new(Device::default()));
++    // The protocol keeps the factory's children valid after its destruction.
++    factory.destroy();
++    Some(Probe(feedback))
++}
++
++pub(crate) fn finish(probe: Option<Probe>, conn: &Connection) -> anyhow::Result<Option<u64>> {
++    if let Some(error) = conn.backend().last_error() {
++        return Err(error).context("initial Wayland connection failed");
++    }
++    Ok(probe.and_then(|probe| probe.0.data::<Mutex<Device>>()?.lock().ok()?.complete))
++}
++
++delegate_noop!(WaylandClientStatePtr: ignore ZwpLinuxDmabufV1);
++
++impl Dispatch<ZwpLinuxDmabufFeedbackV1, Mutex<Device>> for WaylandClientStatePtr {
++    fn event(
++        _: &mut Self,
++        _: &ZwpLinuxDmabufFeedbackV1,
++        event: Event,
++        data: &Mutex<Device>,
++        _: &Connection,
++        _: &QueueHandle<Self>,
++    ) {
++        data.lock().unwrap().observe(event);
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::{Device, Event};
++
++    #[test]
++    fn only_complete_feedback_with_a_native_device_updates_the_hint() {
++        let mut state = Device::default();
++        state.observe(Event::MainDevice {
++            device: 42u64.to_ne_bytes().to_vec(),
++        });
++        assert_eq!(state.complete, None);
++        state.observe(Event::Done);
++        assert_eq!(state.complete, Some(42));
++        state.observe(Event::MainDevice { device: vec![0] });
++        assert_eq!(state.complete, Some(42));
++        state.observe(Event::Done);
++        assert_eq!(state.complete, None);
++    }
++}
 --- /dev/null
 +++ b/src/fast/wayland_layer_output.rs
 @@ -0,0 +1,33 @@
@@ -96,6 +218,68 @@
 +        assert!(check(&layer, None, false).is_ok());
 +        assert!(check(&WindowKind::Normal, Some(DisplayId::new(2)), false).is_ok());
 +    }
++}
+--- /dev/null
++++ b/src/fast/wayland_lifecycle.rs
+@@ -0,0 +1,59 @@
++use crate::linux::{
++    DisplayConnection,
++    wayland::window::{WaylandWindow, WaylandWindowState, WaylandWindowStatePtr},
++};
++use gpui::WaylandLifetimeOwner;
++pub(crate) use gpui::{
++    WaylandConnectionObservation as ConnectionObservation,
++    WaylandSurfaceObservation as SurfaceObservation,
++};
++use wayland_client::Connection;
++
++pub(crate) fn host(conn: &Connection) -> (WaylandLifetimeOwner, ConnectionObservation) {
++    let owner = WaylandLifetimeOwner::default();
++    let backend = conn.backend().downgrade();
++    let observed =
++        owner.connection(move || backend.upgrade().is_some_and(|b| b.last_error().is_none()));
++    (owner, observed)
++}
++
++pub(crate) fn current(connection: &DisplayConnection) -> Option<ConnectionObservation> {
++    let DisplayConnection::Wayland(connection) = connection else {
++        return None;
++    };
++    let observed = &connection.1;
++    observed.is_current().then(|| observed.clone())
++}
++
++pub(crate) fn window(ptr: WaylandWindowStatePtr) -> WaylandWindow {
++    let observed = {
++        let state = ptr.state.borrow();
++        state.fast_root_lifetime.surface(&state.globals.fast_host)
++    };
++    WaylandWindow(ptr, observed)
++}
++
++pub(crate) fn surface(window: &WaylandWindow) -> Option<SurfaceObservation> {
++    window.1.is_current().then(|| window.1.clone())
++}
++
++// Mark all evidence stale under one borrow, then deliver cancellation outside it.
++pub(crate) fn take_root(
++    state: &mut WaylandWindowState,
++) -> (
++    Option<crate::fast::wayland_presentation::SurfaceFeedback>,
++    Option<futures::channel::oneshot::Sender<()>>,
++) {
++    if let Some(owner) = &mut state.layer_configure {
++        owner.retire();
++    }
++    (
++        state.fast_feedback.take(),
++        state.fast_root_lifetime.retire(),
++    )
++}
++
++pub(crate) fn retire_root(window: &WaylandWindowStatePtr) {
++    let retired = take_root(&mut window.state.borrow_mut());
++    drop(retired);
 +}
 --- /dev/null
 +++ b/src/fast/wayland_outputs/inventory.rs
@@ -255,7 +439,7 @@
 +}
 --- /dev/null
 +++ b/src/fast/wayland_outputs/mod.rs
-@@ -0,0 +1,294 @@
+@@ -0,0 +1,298 @@
 +//! A barrier on the rendering connection, not proof of a compositor session,
 +//! presentation, or the requesting client's permission to show UI.
 +
@@ -438,16 +622,20 @@
 +    state.fast_outputs.inventory.change(&output.id(), change)
 +}
 +
-+fn take_retired(connection: &WaylandConnection) -> Option<(Inventory<ObjectId>, Slot)> {
++type RetiredConnection = (Inventory<ObjectId>, Slot, Option<oneshot::Sender<()>>);
++
++fn take_retired(connection: &WaylandConnection) -> Option<RetiredConnection> {
 +    // A native observer may still hold an upgraded Rc. Stop serving new
 +    // requests and revoke the prior revision and pending callback explicitly.
 +    let mut state = connection.0.borrow_mut();
 +    if std::mem::replace(&mut state.fast_outputs.closed, true) {
 +        return None;
 +    }
++    let notify = state.fast_host_lifetime.retire();
 +    Some((
 +        std::mem::replace(&mut state.fast_outputs.inventory, Inventory::new()),
 +        std::mem::take(&mut state.fast_outputs.slot),
++        notify,
 +    ))
 +}
 +
@@ -707,7 +895,7 @@
 +}
 --- /dev/null
 +++ b/src/fast/wayland_presentation/mod.rs
-@@ -0,0 +1,283 @@
+@@ -0,0 +1,273 @@
 +//! Tracks one-shot wp_presentation objects for one native wl_surface.
 +//!
 +//! wgpu 31 does not expose the Vulkan WSI present result. If another commit
@@ -758,16 +946,6 @@
 +        .fast_presentation
 +        .as_ref()
 +        .map(|_| SurfaceFeedback::default())
-+}
-+
-+pub(crate) fn take_surface_feedback(state: &mut WaylandWindowState) -> Option<SurfaceFeedback> {
-+    state.fast_feedback.take()
-+}
-+
-+pub(crate) fn retire(window: &WaylandWindowStatePtr) {
-+    // The role can be closed before the application drops its native window.
-+    let retired = take_surface_feedback(&mut window.state.borrow_mut());
-+    drop(retired);
 +}
 +
 +fn sync_output(window: &WaylandWindowStatePtr, id: u64, output: Option<ObjectId>) {
@@ -1170,10 +1348,13 @@
          let quit = self.with_common(|common| common.callbacks.quit.take());
          if let Some(mut fun) = quit {
              fun();
-@@ -767,6 +770,21 @@
- 
-     fn displays(&self) -> Vec<Rc<dyn PlatformDisplay>> {
+@@ -769,6 +772,26 @@
          self.connection.borrow().displays()
+     }
+ 
++    #[cfg(feature = "wayland")]
++    fn wayland_connection_observation(&self) -> Option<gpui::WaylandConnectionObservation> {
++        crate::fast::wayland_lifecycle::current(&self.connection.borrow())
 +    }
 +
 +    #[cfg(feature = "wayland")]
@@ -1189,30 +1370,55 @@
 +    #[cfg(feature = "wayland")]
 +    fn resolve_wayland_output(&self, token: &gpui::WaylandOutputToken) -> Option<gpui::DisplayId> {
 +        crate::fast::wayland_outputs::resolve(&self.connection.borrow(), token)
-     }
- 
++    }
++
      fn on_displays_changed(&self, callback: Box<dyn FnMut()>) {
+         self.with_common(|common| common.callbacks.displays_changed = Some(callback));
+     }
 --- a/src/linux/wayland/client.rs
 +++ b/src/linux/wayland/client.rs
-@@ -243,6 +243,7 @@
+@@ -112,9 +112,6 @@
+     WindowParams, point, px, size,
+ };
+ use gpui_renderer_wgpu::{CompositorGpuHint, GpuContext};
+-use wayland_protocols::wp::linux_dmabuf::zv1::client::{
+-    zwp_linux_dmabuf_feedback_v1, zwp_linux_dmabuf_v1,
+-};
+ 
+ /// Used to convert evdev scancode to xkb scancode
+ const MIN_KEYCODE: u32 = 8;
+@@ -242,7 +239,9 @@
+ 
  #[derive(Clone)]
  pub(crate) struct Globals {
++    pub(crate) fast_host: gpui::WaylandConnectionObservation,
      pub(crate) qh: QueueHandle<WaylandClientStatePtr>,
 +    pub(crate) fast_presentation: Option<crate::fast::wayland_presentation::Manager>,
      pub(crate) activation: Option<xdg_activation_v1::XdgActivationV1>,
      pub(crate) compositor: wl_compositor::WlCompositor,
      pub(crate) fast_subcompositor:
-@@ -280,6 +281,7 @@
+@@ -273,6 +272,7 @@
+ impl Globals {
+     fn new(
+         globals: GlobalList,
++        fast_host: gpui::WaylandConnectionObservation,
+         executor: ForegroundExecutor,
+         qh: QueueHandle<WaylandClientStatePtr>,
+         seat: wl_seat::WlSeat,
+@@ -280,6 +280,8 @@
      ) -> anyhow::Result<Self> {
          let dialog_v = XdgWmDialogV1::interface().version;
          Ok(Globals {
++            fast_host,
 +            fast_presentation: crate::fast::wayland_presentation::bind(&globals, &qh),
              activation: globals.bind(&qh, 1..=1, ()).ok(),
              compositor: globals
                  .bind(
-@@ -363,7 +365,8 @@
+@@ -362,8 +364,10 @@
+ }
  
  pub(crate) struct WaylandClientState {
++    pub(crate) fast_host_lifetime: gpui::WaylandLifetimeOwner,
      serial_tracker: SerialTracker,
 -    globals: Globals,
 +    pub(crate) globals: Globals,
@@ -1220,7 +1426,7 @@
      pub(super) gpu_context: GpuContext,
      pub(super) compositor_gpu: Option<CompositorGpuHint>,
      wl_seat: wl_seat::WlSeat, // TODO: Multi seat support
-@@ -381,14 +384,14 @@
+@@ -381,14 +385,14 @@
      composing: bool,
      last_ime_cursor_rectangle: Option<ImeCursorRectangle>,
      // Surface to Window mapping
@@ -1238,7 +1444,7 @@
      // Registry global names of the outputs, for `global_remove`.
      output_globals: FxHashMap<u32, ObjectId>,
      keyboard_layout: LinuxKeyboardLayout,
-@@ -607,7 +610,7 @@
+@@ -607,7 +611,7 @@
      }
  
      /// Returns the client, or `None` if it was dropped, for example by a switch to headless mode.
@@ -1247,12 +1453,15 @@
          self.0.upgrade()
      }
  
-@@ -889,10 +892,11 @@
+@@ -889,10 +893,14 @@
  /// A connection to the Wayland compositor.
  ///
  /// Not `Clone`: dropping it tears down the connection and its event-loop sources.
 -pub(crate) struct WaylandConnection(Rc<RefCell<WaylandClientState>>);
-+pub(crate) struct WaylandConnection(pub(crate) Rc<RefCell<WaylandClientState>>);
++pub(crate) struct WaylandConnection(
++    pub(crate) Rc<RefCell<WaylandClientState>>,
++    pub(crate) crate::fast::wayland_lifecycle::ConnectionObservation,
++);
  
  impl Drop for WaylandConnection {
      fn drop(&mut self) {
@@ -1260,9 +1469,32 @@
          let (loop_handle, registrations) = {
              let mut state = self.0.borrow_mut();
              (
-@@ -1072,6 +1076,11 @@
+@@ -1041,7 +1049,8 @@
+             Ok(())
+         })?;
+ 
+-        let compositor_gpu = detect_compositor_gpu();
++        let fast_gpu_hint = crate::fast::wayland_gpu_hint::request(&globals, &qh);
++        let compositor_gpu = None;
+         let gpu_context = Rc::new(RefCell::new(None));
+ 
+         let (frame_ping, frame_ping_source) =
+@@ -1049,8 +1058,10 @@
+         let seat = seat.context("Wayland compositor does not provide wl_seat")?;
+         let foreground_executor = common.borrow().foreground_executor.clone();
+         let background_executor = foreground_executor.background_executor();
++        let (fast_host_lifetime, fast_host) = crate::fast::wayland_lifecycle::host(&conn);
+         let globals = Globals::new(
+             globals,
++            Clone::clone(&fast_host),
+             foreground_executor,
+             qh.clone(),
+             seat.clone(),
+@@ -1071,7 +1082,13 @@
+         let cursor = Cursor::new(&conn, &globals, 24);
  
          let state = Rc::new(RefCell::new(WaylandClientState {
++            fast_host_lifetime,
              serial_tracker: SerialTracker::new(),
 +            fast_outputs: crate::fast::wayland_outputs::Outputs::new(
 +                &conn,
@@ -1272,7 +1504,29 @@
              globals,
              gpu_context,
              compositor_gpu,
-@@ -1333,6 +1342,7 @@
+@@ -1156,7 +1173,7 @@
+         }));
+ 
+         // From here on, `Drop` removes whatever was registered if a later step fails.
+-        let client = Self(state);
++        let client = Self(state, fast_host);
+         let pointer = WaylandClientStatePtr(Rc::downgrade(&client.0));
+ 
+         client.register_source(
+@@ -1238,8 +1255,10 @@
+         let mut pointer = pointer;
+         event_queue
+             .roundtrip(&mut pointer)
+-            .context("failed to receive initial Wayland state")
+-            .log_err();
++            .context("failed to receive initial Wayland state")?;
++        client.0.borrow_mut().compositor_gpu =
++            crate::fast::wayland_gpu_hint::finish(fast_gpu_hint, &conn)?
++                .and_then(crate::linux::compositor_gpu_hint_from_dev_t);
+ 
+         client.register_source(
+             crate::fast::wayland_connection::insert_source(&handle, conn, event_queue, pointer),
+@@ -1333,6 +1352,7 @@
                  .find(|(id, _)| id.protocol_id() as u64 == target_protocol_id)
                  .map(|(_, output)| output.clone())
          });
@@ -1280,7 +1534,78 @@
  
          let appearance = state.common.borrow().appearance;
          let compositor_gpu = state.compositor_gpu.take();
-@@ -1614,6 +1624,7 @@
+@@ -1540,70 +1560,6 @@
+     }
+ }
+ 
+-struct DmabufProbeState {
+-    device: Option<u64>,
+-}
+-
+-impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for DmabufProbeState {
+-    fn event(
+-        _: &mut Self,
+-        _: &wl_registry::WlRegistry,
+-        _: wl_registry::Event,
+-        _: &GlobalListContents,
+-        _: &Connection,
+-        _: &QueueHandle<Self>,
+-    ) {
+-    }
+-}
+-
+-impl Dispatch<zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1, ()> for DmabufProbeState {
+-    fn event(
+-        _: &mut Self,
+-        _: &zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1,
+-        _: zwp_linux_dmabuf_v1::Event,
+-        _: &(),
+-        _: &Connection,
+-        _: &QueueHandle<Self>,
+-    ) {
+-    }
+-}
+-
+-impl Dispatch<zwp_linux_dmabuf_feedback_v1::ZwpLinuxDmabufFeedbackV1, ()> for DmabufProbeState {
+-    fn event(
+-        state: &mut Self,
+-        _: &zwp_linux_dmabuf_feedback_v1::ZwpLinuxDmabufFeedbackV1,
+-        event: zwp_linux_dmabuf_feedback_v1::Event,
+-        _: &(),
+-        _: &Connection,
+-        _: &QueueHandle<Self>,
+-    ) {
+-        if let zwp_linux_dmabuf_feedback_v1::Event::MainDevice { device } = event {
+-            if let Ok(bytes) = <[u8; 8]>::try_from(device.as_slice()) {
+-                state.device = Some(u64::from_ne_bytes(bytes));
+-            }
+-        }
+-    }
+-}
+-
+-fn detect_compositor_gpu() -> Option<CompositorGpuHint> {
+-    let connection = Connection::connect_to_env().ok()?;
+-    let (globals, mut event_queue) = registry_queue_init::<DmabufProbeState>(&connection).ok()?;
+-    let queue_handle = event_queue.handle();
+-
+-    let dmabuf: zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1 =
+-        globals.bind(&queue_handle, 4..=4, ()).ok()?;
+-    let feedback = dmabuf.get_default_feedback(&queue_handle, ());
+-
+-    let mut state = DmabufProbeState { device: None };
+-
+-    event_queue.roundtrip(&mut state).ok()?;
+-
+-    feedback.destroy();
+-    dmabuf.destroy();
+-
+-    crate::linux::compositor_gpu_hint_from_dev_t(state.device?)
+-}
+-
+ impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for WaylandClientStatePtr {
+     fn event(
+         this: &mut Self,
+@@ -1614,6 +1570,7 @@
          qh: &QueueHandle<Self>,
      ) {
          let client = this.get_client();
@@ -1288,7 +1613,7 @@
          let mut state = client.borrow_mut();
  
          match event {
-@@ -1638,20 +1649,28 @@
+@@ -1638,20 +1595,28 @@
                  }
                  "wl_output" => {
                      let Ok(version) = wl_output_version(version) else {
@@ -1317,7 +1642,7 @@
                  let Some(id) = state.output_globals.remove(&name) else {
                      return;
                  };
-@@ -1664,6 +1683,7 @@
+@@ -1664,6 +1629,7 @@
                  }
                  if was_complete {
                      drop(state);
@@ -1325,7 +1650,7 @@
                      this.report_displays_changed();
                  }
              }
-@@ -1698,7 +1718,7 @@
+@@ -1698,7 +1664,7 @@
  impl Dispatch<WlCallback, ObjectId> for WaylandClientStatePtr {
      fn event(
          state: &mut WaylandClientStatePtr,
@@ -1334,7 +1659,7 @@
          event: wl_callback::Event,
          surface_id: &ObjectId,
          _: &Connection,
-@@ -1714,6 +1734,7 @@
+@@ -1714,6 +1680,7 @@
          // The callback's timestamp uses a clock the protocol leaves unspecified,
          // so frame timing measures from receipt, as the other platforms do.
          if let wl_callback::Event::Done { .. } = event {
@@ -1342,7 +1667,7 @@
              window.frame_callback_fired(PlatformFrameSignal::capture(Instant::now));
          }
      }
-@@ -1759,8 +1780,10 @@
+@@ -1759,8 +1726,10 @@
          _: &QueueHandle<Self>,
      ) {
          let client = this.get_client();
@@ -1353,7 +1678,7 @@
          let Some(in_progress_output) = state.in_progress_outputs.get_mut(&output.id()) else {
              return;
          };
-@@ -1801,6 +1824,7 @@
+@@ -1801,6 +1770,7 @@
                  state.outputs.insert(id.clone(), complete.clone());
                  let windows = state.windows.values().cloned().collect::<Vec<_>>();
                  drop(state);
@@ -1363,7 +1688,15 @@
                  }
 --- a/src/linux/wayland/window.rs
 +++ b/src/linux/wayland/window.rs
-@@ -136,9 +136,11 @@
+@@ -103,6 +103,7 @@
+ }
+ 
+ pub(crate) struct WaylandWindowState {
++    pub(crate) fast_root_lifetime: gpui::WaylandLifetimeOwner,
+     surface_state: WaylandSurfaceState,
+     parent: Option<WaylandWindowStatePtr>,
+     /// Child surfaces mapped to whether they block this window's input (dialogs
+@@ -136,9 +137,11 @@
      handle: AnyWindowHandle,
      active: bool,
      hovered: bool,
@@ -1373,12 +1706,12 @@
 +    pub(crate) redraw_requested: bool,
 +    pub(crate) presentation: PresentationState,
 +    pub(crate) fast_feedback: Option<crate::fast::wayland_presentation::SurfaceFeedback>,
-+    layer_configure: Option<gpui::LayerSurfaceConfigureOwner>,
++    pub(crate) layer_configure: Option<gpui::LayerSurfaceConfigureOwner>,
 +    pub(crate) pending_frame_callback: Option<wl_callback::WlCallback>,
      in_progress_configure: Option<InProgressConfigure>,
      resize_throttle: bool,
      in_progress_window_controls: Option<WindowControls>,
-@@ -586,9 +588,9 @@
+@@ -586,9 +589,9 @@
  
  #[derive(Clone)]
  pub(crate) struct WaylandWindowStatePtr {
@@ -1390,7 +1723,14 @@
      frame_ping: Ping,
  }
  
-@@ -659,6 +661,9 @@
+@@ -653,12 +656,16 @@
+         }
+ 
+         Ok(Self {
++            fast_root_lifetime: gpui::WaylandLifetimeOwner::default(),
+             fast_composition: crate::fast::composition::wayland::Composition::new(
+                 &globals,
+                 &client,
                  &surface,
                  bounds.size,
              ),
@@ -1400,7 +1740,7 @@
              surface_state,
              parent,
              children: FxHashMap::default(),
-@@ -747,7 +752,7 @@
+@@ -747,7 +754,7 @@
  }
  
  #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1409,7 +1749,7 @@
      Unpresented,
      Presented,
      RetryBeforeFirstPresent,
-@@ -762,7 +767,7 @@
+@@ -762,7 +769,7 @@
          )
      }
  
@@ -1418,7 +1758,7 @@
          match self {
              Self::Unpresented | Self::RetryBeforeFirstPresent => Self::RetryBeforeFirstPresent,
              Self::Presented | Self::RetryAfterPresent => Self::RetryAfterPresent,
-@@ -771,7 +776,7 @@
+@@ -771,7 +778,7 @@
  }
  
  #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1427,18 +1767,27 @@
      Unconfigured,
      Ticking,
      RescheduleRequested,
-@@ -796,6 +801,10 @@
+@@ -782,7 +789,10 @@
+     Parked,
+ }
+ 
+-pub(crate) struct WaylandWindow(pub(crate) WaylandWindowStatePtr);
++pub(crate) struct WaylandWindow(
++    pub(crate) WaylandWindowStatePtr,
++    pub(crate) crate::fast::wayland_lifecycle::SurfaceObservation,
++);
+ pub(crate) enum ImeInput {
+     InsertText(String),
+     SetMarkedText(String, Option<Range<usize>>),
+@@ -796,6 +806,7 @@
  
          let mut state = self.0.state.borrow_mut();
          let surface_id = state.surface.id();
-+        let fast_retired = crate::fast::wayland_presentation::take_surface_feedback(&mut state);
-+        if let Some(owner) = &mut state.layer_configure {
-+            owner.retire();
-+        }
++        let fast_retired = crate::fast::wayland_lifecycle::take_root(&mut state);
  
          if let Some(parent) = state.parent.as_ref() {
              parent.state.borrow_mut().children.remove(&surface_id);
-@@ -845,6 +854,7 @@
+@@ -845,6 +856,7 @@
              })
              .detach();
          drop(state);
@@ -1446,7 +1795,7 @@
      }
  }
  
-@@ -853,7 +863,7 @@
+@@ -853,7 +865,7 @@
          self.0.state.borrow()
      }
  
@@ -1455,7 +1804,16 @@
          self.0.state.borrow_mut()
      }
  
-@@ -1009,8 +1019,8 @@
+@@ -889,7 +901,7 @@
+             .map(|viewporter| viewporter.get_viewport(&surface, &globals.qh, ()));
+ 
+         let frame_ping = globals.frame_ping.clone();
+-        let this = Self(WaylandWindowStatePtr {
++        let this = crate::fast::wayland_lifecycle::window(WaylandWindowStatePtr {
+             state: Rc::new(RefCell::new(WaylandWindowState::new(
+                 handle,
+                 surface.clone(),
+@@ -1009,8 +1021,8 @@
                      let callback = state.surface.frame(&state.globals.qh, state.surface.id());
                      state.pending_frame_callback = Some(callback);
                  }
@@ -1465,7 +1823,7 @@
                  return;
              }
  
-@@ -1116,6 +1126,14 @@
+@@ -1116,6 +1128,14 @@
      }
  
      pub(crate) fn handle_xdg_surface_event(&self, event: xdg_surface::Event) {
@@ -1480,7 +1838,7 @@
          if let xdg_surface::Event::Configure { serial } = event {
              {
                  let mut state = self.state.borrow_mut();
-@@ -1189,7 +1207,7 @@
+@@ -1189,7 +1209,7 @@
                      }
                  }
              }
@@ -1489,7 +1847,7 @@
              state.surface_state.ack_configure(serial);
  
              let window_geometry = inset_by_tiling(
-@@ -1207,6 +1225,14 @@
+@@ -1207,6 +1227,14 @@
                  window_geometry.size.height,
              );
  
@@ -1504,7 +1862,7 @@
              let initial_configure = self.frame_loop.get() == FrameLoop::Unconfigured;
              update_window(state);
              if initial_configure {
-@@ -1396,10 +1422,19 @@
+@@ -1396,10 +1424,19 @@
                      visibility: WindowVisibility::Visible,
                      tiling: Tiling::default(),
                  });
@@ -1525,18 +1883,15 @@
  
                  false
              }
-@@ -1611,6 +1646,10 @@
+@@ -1611,6 +1648,7 @@
      }
  
      pub(crate) fn close(&self) {
-+        if let Some(owner) = &mut self.state.borrow_mut().layer_configure {
-+            owner.retire();
-+        }
-+        crate::fast::wayland_presentation::retire(self);
++        crate::fast::wayland_lifecycle::retire_root(self);
          let state = self.state.borrow();
          // Closing is deferred to a task, which can run after the client is dropped by a switch to
          // headless mode. The client's window map, and so any child window, is gone with it.
-@@ -1815,9 +1854,18 @@
+@@ -1815,9 +1853,18 @@
          let mut state = self.borrow_mut();
  
          if let WaylandSurfaceState::LayerShell(layer) = &mut state.surface_state {
@@ -1556,30 +1911,20 @@
              return;
          }
  
-@@ -2103,60 +2151,37 @@
+@@ -2103,60 +2150,41 @@
          self.0.callbacks.borrow_mut().button_layout_changed = Some(callback);
      }
  
-+    fn layer_surface_configure(&self) -> gpui::LayerSurfaceConfigureStatus {
-+        self.borrow()
-+            .layer_configure
-+            .as_ref()
-+            .map_or(gpui::LayerSurfaceConfigureStatus::Unsupported, |owner| {
-+                owner.status()
-+            })
-+    }
-+
-+    fn presentation_surface(&self) -> Option<gpui::PresentationSurface> {
-+        crate::fast::wayland_presentation::presentation_surface(self)
-+    }
-+
-     fn draw(&self, scene: &Scene) {
+-    fn draw(&self, scene: &Scene) {
 -        let mut state = self.borrow_mut();
 -        let state = &mut *state;
 -        let Some(renderer) = &mut state.renderer else {
 -            return;
 -        };
--
++    fn wayland_surface_observation(&self) -> Option<gpui::WaylandSurfaceObservation> {
++        crate::fast::wayland_lifecycle::surface(self)
++    }
+ 
 -        if renderer.device_lost() {
 -            let raw_window = RawWindow {
 -                window: state.surface.id().as_ptr().cast::<std::ffi::c_void>(),
@@ -1601,11 +1946,22 @@
 -                    log::warn!("GPU recovery failed, will retry on next frame: {err}");
 -                }
 -            }
--
++    fn layer_surface_configure(&self) -> gpui::LayerSurfaceConfigureStatus {
++        self.borrow()
++            .layer_configure
++            .as_ref()
++            .map_or(gpui::LayerSurfaceConfigureStatus::Unsupported, |owner| {
++                owner.status()
++            })
++    }
+ 
 -            state.redraw_requested = true;
 -            return;
 -        }
--
++    fn presentation_surface(&self) -> Option<gpui::PresentationSurface> {
++        crate::fast::wayland_presentation::presentation_surface(self)
++    }
+ 
 -        // Surface state changed during this GPUI tick is included in this presentation.
 -        state.redraw_requested = false;
 -        if state.pending_frame_callback.is_none() {
@@ -1619,13 +1975,13 @@
 -            state.presentation = state.presentation.failed();
 -            self.0.frame_loop.set(FrameLoop::PresentationFailed);
 -        }
--
++    fn draw(&self, scene: &Scene) {
++        crate::fast::wayland_presentation::draw_scene(self, scene, None)
++    }
+ 
 -        if renderer.needs_redraw() {
 -            state.redraw_requested = true;
 -        }
-+        crate::fast::wayland_presentation::draw_scene(self, scene, None)
-+    }
-+
 +    fn draw_with_presentation(&self, scene: &Scene, request: gpui::FramePresentationRequest) {
 +        crate::fast::wayland_presentation::draw_scene(self, scene, Some(request))
      }
@@ -1644,7 +2000,7 @@
      }
  
      fn enable_window_composition(&self) -> anyhow::Result<()> {
-@@ -2240,7 +2265,7 @@
+@@ -2240,7 +2268,7 @@
          {
              // Commit to apply it immediately, otherwise it only takes effect
              // on the next frame.
@@ -1653,7 +2009,7 @@
          }
      }
  
-@@ -2249,7 +2274,7 @@
+@@ -2249,7 +2277,7 @@
          if state.surface_state.set_exclusive_edge(edge) {
              // Commit to apply it immediately, otherwise it only takes effect
              // on the next frame.
@@ -1662,7 +2018,7 @@
          }
      }
  
-@@ -2282,7 +2307,7 @@
+@@ -2282,7 +2310,7 @@
          // Commit so the new input region applies immediately. Otherwise it
          // waits for the next frame, which could be the very click we want to
          // allow passing through.
