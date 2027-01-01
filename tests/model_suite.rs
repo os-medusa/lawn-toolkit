@@ -95,6 +95,8 @@ mod path_geometry_test;
 mod platform_model_test;
 #[path = "range_controls_test.rs"]
 mod range_controls_test;
+#[path = "registry_observation_test.rs"]
+mod registry_observation_test;
 #[path = "scroll_test.rs"]
 mod scroll_test;
 #[path = "scroller_test.rs"]
