@@ -13,6 +13,8 @@ default = ["gpui-fast"]
 gpui-fast = ["dep:gpui", "dep:gpui-base", "dep:icu_casemap", "dep:unicode-bidi"]
 # Requires the presentation-enabled 0.1.24 GPUI Fast client runtime.
 native-frame-presentation = ["gpui-fast"]
+# Requires the matching 0.1.24 live-output GPUI Fast runtime.
+native-output-inventory = ["gpui-fast", "gpui/wayland"]
 gpui-test-support = ["gpui-fast", "gpui/test-support"]
 file-portal = ["dep:ashpd", "dep:zbus", "dep:futures-lite"]
 gallery = ["gpui-fast", "dep:gpui_platform"]

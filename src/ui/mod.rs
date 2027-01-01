@@ -163,6 +163,8 @@ pub mod embedded_window;
 pub mod frame_client;
 #[cfg(feature = "native-frame-presentation")]
 pub mod frame_presentation;
+#[cfg(all(target_os = "linux", feature = "native-output-inventory"))]
+pub mod native_output;
 pub mod frame_submission;
 pub mod gtk_icon_cache;
 pub mod icon_loader;
