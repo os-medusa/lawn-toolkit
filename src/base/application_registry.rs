@@ -1,4 +1,5 @@
 //! Installed desktop entries and application bundles. The UI owns an Rc, scanning runs on the worker pool.
+mod watch;
 use super::{
     application_bundle as bundle,
     desktop_entry::DesktopEntry,
@@ -11,15 +12,64 @@ use super::{
 };
 use std::{
     cell::{Cell, RefCell},
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     ffi::OsStr,
     fs,
     path::{Path, PathBuf},
     rc::{Rc, Weak},
     time::{Duration, Instant},
 };
+mod scan;
+pub(super) use scan::{open_regular, read_optional_root};
+use scan::{scan, visit};
 const RETRY: Duration = Duration::from_secs(2);
 type Entry = Rc<DesktopEntry>;
+
+/// One installed-catalog observation. Revisions are strictly increasing within
+/// this registry instance; a replacement owner starts its own revision space.
+/// It describes a scan after all invalidations delivered on this event loop,
+/// not an atomic snapshot of the filesystem or an authorization to launch.
+#[derive(Clone, Debug)]
+pub enum RegistryObservation {
+    Initial {
+        revision: u64,
+    },
+    Loading {
+        revision: u64,
+    },
+    Partial {
+        revision: u64,
+    },
+    Complete {
+        revision: u64,
+        entries: Rc<[Rc<DesktopEntry>]>,
+    },
+}
+impl RegistryObservation {
+    pub fn revision(&self) -> u64 {
+        match self {
+            Self::Initial { revision }
+            | Self::Loading { revision }
+            | Self::Partial { revision }
+            | Self::Complete { revision, .. } => *revision,
+        }
+    }
+
+    /// All installed rows in registry order, including hidden entries; only a
+    /// completed scan can return Some, including Some(&[]) for an empty catalog.
+    pub fn entries(&self) -> Option<&[Rc<DesktopEntry>]> {
+        match self {
+            Self::Complete { entries, .. } => Some(entries),
+            _ => None,
+        }
+    }
+
+    fn next_revision(&self) -> u64 {
+        self.revision()
+            .checked_add(1)
+            .expect("registry revision exhausted")
+    }
+}
 fn norm(s: &str) -> String {
     s.trim_matches([' ', '\t', '\r', '\n']).to_lowercase()
 }
@@ -38,76 +88,11 @@ fn stem(s: &str) -> &str {
 fn opens_bundles(e: &DesktopEntry) -> bool {
     !e.hidden && !e.bundle && !e.exec.is_empty() && e.mime_types.iter().any(|n| n == bundle::TYPE)
 }
-fn visit(p: &Path, mut f: impl FnMut(&Path, bool)) {
-    let mut dirs = vec![p.to_path_buf()];
-    while let Some(d) = dirs.pop() {
-        for item in fs::read_dir(d).into_iter().flatten().flatten() {
-            let p = item.path();
-            let dir = p.is_dir();
-            f(&p, dir);
-            if dir && item.file_type().is_ok_and(|t| t.is_dir()) {
-                dirs.push(p)
-            }
-        }
-    }
-}
-fn scan(roots: &[PathBuf], bundles: &[PathBuf], lang: &str) -> Vec<DesktopEntry> {
-    let mut entries = Vec::new();
-    let mut seen = BTreeSet::new();
-    for root in roots {
-        let mut files = Vec::new();
-        visit(root, |p, dir| {
-            if !dir && p.extension() == Some(OsStr::new("desktop")) && p.is_file() {
-                files.push(p.to_owned())
-            }
-        });
-        files.sort();
-        for p in files {
-            let Some(id) = p
-                .strip_prefix(root)
-                .ok()
-                .and_then(Path::to_str)
-                .and_then(|p| p.strip_suffix(".desktop"))
-                .map(|i| i.replace('/', "-"))
-            else {
-                continue;
-            };
-            if seen.contains(&id) {
-                continue;
-            }
-            let Ok(raw) = fs::read_to_string(&p) else {
-                continue;
-            };
-            if let Some(e) = DesktopEntry::parse_in_language(&id, &p.to_string_lossy(), &raw, lang)
-            {
-                seen.insert(id);
-                entries.push(e)
-            }
-        }
-    }
-    let handler = entries
-        .iter()
-        .find(|e| opens_bundles(e))
-        .cloned()
-        .unwrap_or_default();
-    for root in bundles {
-        let mut dirs: Vec<_> = fs::read_dir(root)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| p.is_dir() && bundle::bundle_path(p).is_some())
-            .collect();
-        dirs.sort();
-        entries.extend(dirs.into_iter().filter_map(|p| bundle::read(p, &handler)))
-    }
-    entries
-}
 #[derive(Default)]
 struct Index {
     by_id: BTreeMap<String, Entry>,
     by_path: BTreeMap<PathBuf, Entry>,
-    entries: Vec<Entry>,
+    entries: Rc<[Entry]>,
     applications: Vec<Entry>,
     handler: Option<Entry>,
 }
@@ -131,11 +116,14 @@ pub struct ApplicationRegistry {
     retry_delay: Cell<Duration>,
     scan_job: RefCell<Job>,
     watches: RefCell<Vec<FileWatch>>,
-    loading: Cell<bool>,
-    queued: Cell<bool>,
+    observation: RefCell<RegistryObservation>,
+    running: Cell<Option<u64>>,
     index: RefCell<Index>,
     other: RefCell<BTreeMap<PathBuf, Other>>,
     pub changed: Signal<()>,
+    /// Emitted after the installed observation changes, including invalidation.
+    /// Read observation() in the handler; unrelated by-path cache reads do not emit.
+    pub observation_changed: Signal<()>,
     #[cfg(feature = "dbus")]
     language_id: u64,
     #[cfg(feature = "dbus")]
@@ -193,11 +181,12 @@ impl ApplicationRegistry {
             retry_delay: Cell::new(RETRY),
             scan_job: Default::default(),
             watches: Default::default(),
-            loading: Default::default(),
-            queued: Default::default(),
+            observation: RefCell::new(RegistryObservation::Initial { revision: 1 }),
+            running: Cell::new(None),
             index: Default::default(),
             other: Default::default(),
             changed: Default::default(),
+            observation_changed: Default::default(),
             #[cfg(feature = "dbus")]
             language_id: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             #[cfg(feature = "dbus")]
@@ -217,11 +206,7 @@ impl ApplicationRegistry {
             if let Some(r) = weak.upgrade() {
                 r.retry_delay
                     .set((r.retry_delay.get() * 2).min(Duration::from_secs(60)));
-                let before = r.watches.borrow().len();
-                r.monitor_paths();
-                if r.watches.borrow().len() > before {
-                    r.schedule_scan()
-                }
+                r.schedule_scan();
             }
         });
         #[cfg(feature = "dbus")]
@@ -248,20 +233,45 @@ impl ApplicationRegistry {
                 }))
                 .ok();
         }
-        r.monitor_paths();
         r.start_scan();
         r
     }
+    /// Invalidate immediately even though the actual rescan is debounced.
     pub fn schedule_scan(&self) {
-        let _ = self.debounce.start();
+        let armed = self.debounce.start().is_ok();
+        let mut state = self.observation.borrow_mut();
+        // Repeated events during the same debounce period already retired the
+        // old worker. Readers must see a new revision if the current worker's
+        // own input was just invalidated.
+        if (!armed && matches!(*state, RegistryObservation::Partial { .. }))
+            || (armed
+                && matches!(*state, RegistryObservation::Loading { .. })
+                && self.running.get() != Some(state.revision()))
+        {
+            return;
+        }
+        let revision = state.next_revision();
+        *state = if armed {
+            RegistryObservation::Loading { revision }
+        } else {
+            RegistryObservation::Partial { revision }
+        };
+        drop(state);
+        self.observation_changed.emit(());
+        if !armed {
+            self.changed.emit(());
+        }
     }
+
     fn start_scan(self: &Rc<Self>) {
-        if self.loading.get() && self.scan_job.borrow().is_pending() {
-            self.queued.set(true);
+        // Single-flight, including time spent waiting for foreground delivery.
+        if self.running.get().is_some() {
             return;
         }
         let Some(ev) = self.ev.upgrade() else { return };
-        self.loading.set(true);
+        let ticket = self.observation.borrow().revision();
+        self.running.set(Some(ticket));
+        let watched = self.monitor_paths();
         let lang = DesktopEntry::display_language();
         *self.language.borrow_mut() = lang.clone();
         let roots = self.roots.clone();
@@ -272,16 +282,62 @@ impl ApplicationRegistry {
             move || scan(&roots, &bundles, &lang),
             move |entries| {
                 if let Some(r) = weak.upgrade() {
-                    r.apply_scan(entries)
+                    r.apply_scan(ticket, watched, entries)
                 }
             },
         )
     }
-    fn apply_scan(self: &Rc<Self>, entries: Vec<DesktopEntry>) {
-        self.loading.set(false);
-        let mut index = Index::default();
-        for e in entries {
-            let e = Rc::new(e);
+    fn apply_scan(
+        self: &Rc<Self>,
+        ticket: u64,
+        watched: bool,
+        entries: std::io::Result<Vec<DesktopEntry>>,
+    ) {
+        if self.running.get() != Some(ticket) {
+            return;
+        }
+        self.running.set(None);
+        let state = self.observation.borrow();
+        if state.revision() != ticket {
+            let rescan =
+                matches!(*state, RegistryObservation::Loading { .. }) && !self.debounce.is_active();
+            drop(state);
+            if rescan {
+                self.start_scan();
+            }
+            return;
+        }
+        let revision = state.next_revision();
+        drop(state);
+        let next = match entries {
+            Ok(entries) if watched => {
+                self.retry.stop();
+                self.retry_delay.set(RETRY);
+                self.replace_index(entries);
+                RegistryObservation::Complete {
+                    revision,
+                    entries: self.index.borrow().entries.clone(),
+                }
+            }
+            _ => {
+                // Transient read failures need not produce another file event.
+                if !self.retry.is_active() {
+                    let _ = self.retry.start_with(self.retry_delay.get());
+                }
+                RegistryObservation::Partial { revision }
+            }
+        };
+        *self.observation.borrow_mut() = next;
+        self.observation_changed.emit(());
+        self.changed.emit(());
+    }
+
+    fn replace_index(&self, entries: Vec<DesktopEntry>) {
+        let mut index = Index {
+            entries: entries.into_iter().map(Rc::new).collect(),
+            ..Index::default()
+        };
+        for e in index.entries.iter() {
             index.by_id.insert(e.id.clone(), e.clone());
             if let Some(p) = bundle::absolute(Path::new(&e.path)) {
                 index.by_path.insert(p, e.clone());
@@ -292,7 +348,6 @@ impl ApplicationRegistry {
             if index.handler.is_none() && opens_bundles(&e) {
                 index.handler = Some(e.clone())
             }
-            index.entries.push(e)
         }
         let locale = self
             .language
@@ -313,87 +368,30 @@ impl ApplicationRegistry {
         for o in self.other.borrow_mut().values_mut() {
             o.last = None;
         }
-        self.monitor_paths();
-        self.changed.emit(());
-        if self.queued.replace(false) {
-            self.start_scan()
-        }
     }
-    fn monitor_paths(self: &Rc<Self>) {
-        let Some(ev) = self.ev.upgrade() else { return };
-        self.watches.borrow_mut().clear();
-        let mut complete = true;
-        let mut watches = Vec::new();
-        let mut add = |p: &Path, target: Option<std::ffi::OsString>| {
-            let weak = Rc::downgrade(self);
-            let overflow = weak.clone();
-            match FileWatch::directory(
-                &ev,
-                p,
-                move |n| {
-                    if target.as_ref().is_none_or(|t| t == n)
-                        && let Some(r) = weak.upgrade()
-                    {
-                        r.schedule_scan()
-                    }
-                },
-                Some(Rc::new(move || {
-                    if let Some(r) = overflow.upgrade() {
-                        r.schedule_scan()
-                    }
-                })),
-            ) {
-                Ok(w) => watches.push(w),
-                Err(_) => complete = false,
-            }
+    fn monitor_paths(self: &Rc<Self>) -> bool {
+        let Some(ev) = self.ev.upgrade() else {
+            return false;
         };
-        for root in &self.roots {
-            if !root.is_dir() {
-                if let Some(parent) = root.ancestors().find(|p| p.is_dir()) {
-                    add(parent, None)
-                }
-            } else {
-                add(root, None);
-                visit(root, |p, isdir| {
-                    if isdir {
-                        add(p, None)
-                    }
-                })
-            }
-        }
-        for root in &self.bundles {
-            if root.is_dir() {
-                add(root, None);
-                for d in fs::read_dir(root).into_iter().flatten().flatten() {
-                    if let Some(p) = bundle::bundle_path(d.path())
-                        && p.is_dir()
-                        && !self.index.borrow().by_path.contains_key(&p)
-                    {
-                        add(&p, None);
-                        let contents = p.join("Contents");
-                        if contents.is_dir() {
-                            add(&contents, None)
-                        }
-                    }
-                }
-            } else if let Some(parent) = root.parent() {
-                add(parent, root.file_name().map(OsStr::to_owned))
-            }
-        }
+        // Register replacements while old subscriptions are still armed.
+        let (watches, complete) = watch::install(self, &ev);
         *self.watches.borrow_mut() = watches;
-        if complete {
-            self.retry.stop();
-            self.retry_delay.set(RETRY)
-        } else if !self.retry.is_active() {
-            let _ = self.retry.start_with(self.retry_delay.get());
-        }
+        complete
+    }
+    pub fn observation(&self) -> RegistryObservation {
+        self.observation.borrow().clone()
     }
     pub fn is_loading(&self) -> bool {
-        self.loading.get()
+        matches!(
+            *self.observation.borrow(),
+            RegistryObservation::Initial { .. } | RegistryObservation::Loading { .. }
+        )
     }
+    /// Legacy view of the last complete scan, not evidence that it is still current.
     pub fn entries(&self) -> Vec<Entry> {
-        self.index.borrow().entries.clone()
+        self.index.borrow().entries.to_vec()
     }
+    /// Visible applications from the last complete scan; see observation() for freshness.
     pub fn applications(&self) -> Vec<Entry> {
         self.index.borrow().applications.clone()
     }

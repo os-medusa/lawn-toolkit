@@ -239,3 +239,32 @@ mv "$1.tmp" "$1"
     prefs::open_uri(&ev, "1wrong:x", "", &paths, move |v| s.set(Some(v)));
     assert_eq!(bad.get(), Some(false));
 }
+
+#[test]
+fn rescheduling_from_partial_does_not_recurse_on_a_disconnected_loop() {
+    use lawn_toolkit::base::application_registry::RegistryObservation;
+
+    let ev = EventLoop::new().unwrap();
+    let registry = Reg::create(&ev, vec![], vec![]);
+    drop(ev);
+
+    let seen = Rc::new(Cell::new(0));
+    let (events, weak) = (seen.clone(), Rc::downgrade(&registry));
+    let _subscription = registry.observation_changed.connect(move |_| {
+        let r = weak.upgrade().unwrap();
+        let before = r.observation().revision();
+        events.set(events.get() + 1);
+        // A bounded retry exposes inadvertent recursive emissions without
+        // actually overflowing the stack if this contract regresses.
+        if events.get() < 3 {
+            r.schedule_scan();
+        }
+        assert_eq!(r.observation().revision(), before);
+    });
+    registry.schedule_scan();
+    assert!(matches!(
+        registry.observation(),
+        RegistryObservation::Partial { .. }
+    ));
+    assert_eq!(seen.get(), 1);
+}

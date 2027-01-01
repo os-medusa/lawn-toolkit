@@ -6,7 +6,9 @@ use super::{
     uniform_types::TYPES,
 };
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    io::{self, Read},
     path::{Component, Path, PathBuf},
 };
 pub const TYPE: &str = "application/x-apple-app";
@@ -209,8 +211,11 @@ fn exec_for(p: &str, handler: &DesktopEntry) -> String {
 }
 pub fn read(p: impl AsRef<Path>, handler: &DesktopEntry) -> Option<DesktopEntry> {
     let p = bundle_path(p)?;
+    entry_from_manifest(&p, handler, &file::read(p.join("Contents/Info.plist"))?)
+}
+fn entry_from_manifest(p: &Path, handler: &DesktopEntry, bytes: &[u8]) -> Option<DesktopEntry> {
     let s = p.to_str()?;
-    let info = property_list::read(&file::read(p.join("Contents/Info.plist"))?)?;
+    let info = property_list::read(bytes)?;
     if !matches!(info, Value::Dictionary(_)) {
         return None;
     }
@@ -257,6 +262,78 @@ pub fn read(p: impl AsRef<Path>, handler: &DesktopEntry) -> Option<DesktopEntry>
         ..Default::default()
     })
 }
+/// Only paths named *.app directly under an explicitly configured root are candidates.
+pub(super) fn visit_candidates(
+    root: &Path,
+    mut visit: impl FnMut(&Path) -> io::Result<()>,
+) -> io::Result<()> {
+    let Some(dir) = super::application_registry::read_optional_root(root)? else {
+        return Ok(());
+    };
+    let mut candidates = Vec::new();
+    for item in dir {
+        let item = item?;
+        let Some(p) = bundle_path(item.path()) else {
+            continue;
+        };
+        candidates.push(p);
+    }
+    candidates.sort();
+    for p in candidates {
+        visit(&p)?;
+    }
+    Ok(())
+}
+
+/// An absent child of an observed directory is not an I/O failure. A broken
+/// link or the disappearance of the observed parent is not a proven absence.
+pub(super) fn child_metadata(dir: &Path, name: &str) -> io::Result<Option<fs::Metadata>> {
+    let p = dir.join(name);
+    match fs::symlink_metadata(&p) {
+        Ok(m) if m.is_symlink() => fs::metadata(p).map(Some),
+        Ok(m) => Ok(Some(m)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound && fs::metadata(dir)?.is_dir() => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+pub(super) fn scan_roots(
+    roots: &[PathBuf],
+    handler: &DesktopEntry,
+) -> io::Result<Vec<DesktopEntry>> {
+    let mut entries = Vec::new();
+    let mut seen = BTreeSet::new();
+    for root in roots {
+        visit_candidates(root, |p| {
+            if !seen.insert(p.to_owned()) || !fs::metadata(p)?.is_dir() {
+                return Ok(());
+            }
+            if p.to_str().is_none() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "non-UTF-8 bundle path",
+                ));
+            }
+            let contents = p.join("Contents");
+            if !child_metadata(p, "Contents")?.is_some_and(|m| m.is_dir())
+                || !child_metadata(&contents, "Info.plist")?.is_some_and(|m| m.is_file())
+            {
+                return Ok(());
+            }
+            let Some(mut f) =
+                super::application_registry::open_regular(&contents.join("Info.plist"))?
+            else {
+                return Err(io::Error::other("bundle manifest changed during scan"));
+            };
+            let mut bytes = Vec::new();
+            f.read_to_end(&mut bytes)?;
+            // A successfully read, malformed or unsupported plist isn't an application.
+            entries.extend(entry_from_manifest(p, handler, &bytes));
+            Ok(())
+        })?;
+    }
+    Ok(entries)
+}
 pub fn opens_type(entry: &DesktopEntry, t: &str) -> bool {
     opens_type_in(entry, t, mime::database())
 }
@@ -268,4 +345,33 @@ pub(super) fn opens_type_in(entry: &DesktopEntry, t: &str, db: &mime::Database) 
             db.inherits(t, n)
         }
     })
+}
+
+#[cfg(test)]
+mod scan_tests {
+    use super::*;
+    use std::{fs, os::unix::fs::symlink};
+
+    #[test]
+    fn bundle_discovery_distinguishes_invalid_metadata_from_failed_observation() {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().join("Applications");
+        let contents = root.join("Test.app/Contents");
+        fs::create_dir_all(&contents).unwrap();
+        let roots = [root.clone(), root.clone()];
+        let handler = DesktopEntry::default();
+        let manifest = contents.join("Info.plist");
+        symlink("unrelated", root.join("unrelated")).unwrap();
+        fs::write(&manifest, b"not a plist").unwrap();
+        assert!(scan_roots(&roots, &handler).unwrap().is_empty());
+        fs::remove_file(&manifest).unwrap();
+        assert!(scan_roots(&roots, &handler).unwrap().is_empty());
+        symlink("missing", &manifest).unwrap();
+        assert!(scan_roots(&roots, &handler).is_err());
+        fs::remove_file(&manifest).unwrap();
+        fs::write(&manifest, "<plist><dict/></plist>").unwrap();
+        let entries = scan_roots(&roots, &handler).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].name, "Test");
+    }
 }
