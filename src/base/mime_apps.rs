@@ -439,6 +439,15 @@ async fn start_runtime(
     }
 }
 
+fn current_handler(
+    registry: &Rc<ApplicationRegistry>,
+    paths: &[PathBuf],
+    ty: &str,
+) -> Option<Rc<DesktopEntry>> {
+    registry.observation().entries()?;
+    default_application(registry, paths, ty).and_then(|path| registry.by_path(path))
+}
+
 fn start_handler(
     ev: &Rc<EventLoop>,
     r: &Rc<ApplicationRegistry>,
@@ -448,7 +457,7 @@ fn start_handler(
     paths: Vec<PathBuf>,
     done: impl FnOnce(bool) + 'static,
 ) {
-    let Some(entry) = default_application(r, &paths, &ty).and_then(|p| r.by_path(p)) else {
+    let Some(entry) = current_handler(r, &paths, &ty) else {
         done(false);
         return;
     };
@@ -640,6 +649,40 @@ mod tests {
             }
         });
     }
+    #[test]
+    fn partial_scan_cannot_select_a_cached_uri_handler() {
+        use crate::base::application_registry::RegistryObservation;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("browser.desktop");
+        let ty = "x-scheme-handler/test-registry";
+        fs::write(
+            &path,
+            format!("[Desktop Entry]\nType=Application\nName=Browser\nExec=mock-browser %u\nMimeType={ty};\n"),
+        ).unwrap();
+        let ev = EventLoop::new().unwrap();
+        let r = ApplicationRegistry::create(&ev, vec![dir.path().into()], vec![]);
+        let w = Rc::downgrade(&ev);
+        let _sub = r.changed.connect(move |_| w.upgrade().unwrap().quit(1));
+        let wait = || {
+            let timeout = ev
+                .start_timer(Duration::from_secs(5), false, |e| e.quit(0))
+                .unwrap();
+            assert_eq!(ev.run().unwrap(), 1);
+            ev.stop_timer(timeout);
+        };
+        wait();
+        assert!(current_handler(&r, &[], ty).is_some());
+        fs::write(&path, [0xff]).unwrap();
+        wait();
+        assert!(matches!(
+            r.observation(),
+            RegistryObservation::Partial { .. }
+        ));
+        assert!(r.installed_by_id("browser").is_some()); // last complete display row
+        assert!(current_handler(&r, &[], ty).is_none()); // no process was launched
+    }
+
     #[test]
     fn parent_generations_aliases_and_duplicate_entries() {
         let dir = tempfile::tempdir().unwrap();
