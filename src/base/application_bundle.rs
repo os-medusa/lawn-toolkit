@@ -265,8 +265,16 @@ fn entry_from_manifest(p: &Path, handler: &DesktopEntry, bytes: &[u8]) -> Option
 /// Only paths named *.app directly under an explicitly configured root are candidates.
 pub(super) fn visit_candidates(
     root: &Path,
-    mut visit: impl FnMut(&Path) -> io::Result<()>,
+    mut visit: impl FnMut(&Path, fs::FileType) -> io::Result<()>,
 ) -> io::Result<()> {
+    // Installed IDs are lexical bundle paths. With a symlink preceding "..",
+    // dropping that component could open a different tree than read_dir did.
+    if root.components().any(|p| p == Component::ParentDir) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "bundle root contains ..",
+        ));
+    }
     let Some(dir) = super::application_registry::read_optional_root(root)? else {
         return Ok(());
     };
@@ -276,11 +284,11 @@ pub(super) fn visit_candidates(
         let Some(p) = bundle_path(item.path()) else {
             continue;
         };
-        candidates.push(p);
+        candidates.push((p, item.file_type()?));
     }
-    candidates.sort();
-    for p in candidates {
-        visit(&p)?;
+    candidates.sort_by(|a, b| a.0.cmp(&b.0));
+    for (p, observed) in candidates {
+        visit(&p, observed)?;
     }
     Ok(())
 }
@@ -297,6 +305,14 @@ pub(super) fn child_metadata(dir: &Path, name: &str) -> io::Result<Option<fs::Me
     }
 }
 
+fn bundle_directory(p: &Path, observed: fs::FileType) -> io::Result<bool> {
+    let is_dir = fs::metadata(p)?.is_dir();
+    if !observed.is_symlink() && observed.is_dir() != is_dir {
+        return Err(io::Error::other("bundle candidate changed during scan"));
+    }
+    Ok(is_dir)
+}
+
 pub(super) fn scan_roots(
     roots: &[PathBuf],
     handler: &DesktopEntry,
@@ -304,8 +320,8 @@ pub(super) fn scan_roots(
     let mut entries = Vec::new();
     let mut seen = BTreeSet::new();
     for root in roots {
-        visit_candidates(root, |p| {
-            if !seen.insert(p.to_owned()) || !fs::metadata(p)?.is_dir() {
+        visit_candidates(root, |p, observed| {
+            if !seen.insert(p.to_owned()) || !bundle_directory(p, observed)? {
                 return Ok(());
             }
             if p.to_str().is_none() {
@@ -352,6 +368,34 @@ mod scan_tests {
     use super::*;
     use std::{fs, os::unix::fs::symlink};
 
+    #[test]
+    fn configured_root_must_not_normalize_through_a_link_into_another_catalog() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::create_dir_all(tmp.path().join("actual/subdir")).unwrap();
+        fs::create_dir_all(tmp.path().join("actual/Apps")).unwrap();
+        fs::create_dir(tmp.path().join("Apps")).unwrap();
+        symlink("actual/subdir", tmp.path().join("alias")).unwrap();
+        let raw = tmp.path().join("alias/../Apps");
+        assert_ne!(raw.canonicalize().unwrap(), absolute(&raw).unwrap());
+        assert_eq!(
+            scan_roots(&[raw], &DesktopEntry::default())
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
+    }
+
+    #[test]
+    fn losing_a_discovered_bundle_directory_is_not_an_empty_observation() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::create_dir(tmp.path().join("Sample.app")).unwrap();
+        let result = visit_candidates(tmp.path(), |p, kind| {
+            fs::remove_dir(p)?;
+            fs::write(p, b"regular file")?;
+            bundle_directory(p, kind).map(drop)
+        });
+        assert!(result.is_err());
+    }
     #[test]
     fn bundle_discovery_distinguishes_invalid_metadata_from_failed_observation() {
         let t = tempfile::tempdir().unwrap();

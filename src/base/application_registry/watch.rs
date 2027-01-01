@@ -118,7 +118,7 @@ impl Coverage<'_> {
         self.path(root, 0)?;
         if super::read_optional_root(root)?.is_some() {
             self.directory(root)?;
-            bundle::visit_candidates(root, |p| self.path(&p.join("Contents/Info.plist"), 0))?;
+            bundle::visit_candidates(root, |p, _| self.path(&p.join("Contents/Info.plist"), 0))?;
         }
         Ok(())
     }
