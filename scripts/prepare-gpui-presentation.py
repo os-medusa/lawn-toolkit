@@ -12,7 +12,7 @@ import tomllib
 import urllib.request
 
 # Runtime source: GPUI Fast v0.1.24 (b1e7ad51e41173c6a7919c71bf0c7179395629e1)
-# plus presentation and exact-output support through e82aa70316ed4c8c7d5b9e905506f4a03b8c6640.
+# plus presentation and exact-output support through 2d61e34d39c3995df3c5a204295331450cbe428d.
 # Standalone real-Wayland CI examples are not distributed in the registry overlay.
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = "0.1.24"
