@@ -1,3 +1,33 @@
+--- a/src/app.rs
++++ b/src/app.rs
+@@ -1070,7 +1070,7 @@
+     pub(crate) accessibility_force_disabled: bool,
+     pending_updates: usize,
+     quit_mode: QuitMode,
+-    quitting: bool,
++    pub(crate) quitting: bool,
+ 
+     // We need to ensure the leak detector drops last, after all tasks, callbacks and things have been dropped.
+     // Otherwise it may report false positives.
+@@ -1778,17 +1778,7 @@
+         options: crate::WindowOptions,
+         build_root_view: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static,
+     ) -> Task<anyhow::Result<WindowHandle<V>>> {
+-        if self.quitting {
+-            return Task::ready(Err(anyhow::anyhow!("app is quitting")));
+-        }
+-        self.spawn(async move |cx: &mut AsyncApp| {
+-            cx.update(|cx| {
+-                if cx.quitting {
+-                    anyhow::bail!("app is quitting");
+-                }
+-                cx.open_window_sync(options, build_root_view)
+-            })
+-        })
++        crate::fast::wayland_output::schedule_open(self, move |_| Ok(options), build_root_view)
+     }
+ 
+     pub(crate) fn open_window_sync<V: 'static + Render>(
 --- a/src/fast/composition.rs
 +++ b/src/fast/composition.rs
 @@ -1519,6 +1519,7 @@
@@ -46,7 +76,11 @@
  /// Visibility and ancestor clips come from the existing managed surface tree.
 --- a/src/fast/mod.rs
 +++ b/src/fast/mod.rs
-@@ -45,6 +45,7 @@
+@@ -42,9 +42,11 @@
+ pub(crate) mod misc;
+ pub(crate) mod number_shaping;
+ pub(crate) mod observers;
++pub(crate) mod output;
  pub(crate) mod page_wheel;
  pub(crate) mod path_cache;
  pub(crate) mod pointer;
@@ -54,6 +88,137 @@
  pub(crate) mod press;
  pub(crate) mod retained;
  pub(crate) mod rounded_clip;
+@@ -56,6 +58,7 @@
+ pub(crate) mod text_style;
+ pub(crate) mod tracked_entities;
+ pub(crate) mod truncation;
++pub(crate) mod wayland_output;
+ 
+ #[cfg(test)]
+ mod tests;
+--- /dev/null
++++ b/src/fast/output.rs
+@@ -0,0 +1,120 @@
++//! Ordinary window placement: a named LayerShell output is a requirement,
++//! while an automatically inferred display is only a preference.
++
++use crate::{App, DisplayId, Window, WindowKind};
++
++pub(crate) fn pin(
++    cx: &App,
++    kind: &WindowKind,
++    display_id: Option<DisplayId>,
++    active_window: Option<&Window>,
++) -> anyhow::Result<Option<DisplayId>> {
++    let target_display_id = display_id.or_else(|| active_window.and_then(Window::display_id));
++    resolve(cx, kind, display_id, target_display_id)
++}
++
++fn resolve(
++    cx: &App,
++    kind: &WindowKind,
++    requested_display: Option<DisplayId>,
++    target_display_id: Option<DisplayId>,
++) -> anyhow::Result<Option<DisplayId>> {
++    #[cfg(all(any(target_os = "linux", target_os = "freebsd"), feature = "wayland"))]
++    if matches!(kind, WindowKind::LayerShell(_)) {
++        let live = target_display_id.filter(|id| cx.find_display(*id).is_some());
++        anyhow::ensure!(
++            requested_display.is_none() || live.is_some(),
++            "requested Wayland layer output is no longer available"
++        );
++        // A removed *inferred* display must not be forwarded as an explicit
++        // native target. If no primary display exists, leave the choice unset.
++        return Ok(live);
++    }
++    #[cfg(not(all(any(target_os = "linux", target_os = "freebsd"), feature = "wayland")))]
++    let _ = (cx, kind, requested_display);
++    Ok(target_display_id)
++}
++
++#[cfg(all(
++    test,
++    any(target_os = "linux", target_os = "freebsd"),
++    feature = "wayland"
++))]
++mod tests {
++    use std::{cell::Cell, rc::Rc};
++
++    use super::resolve;
++    use crate::{
++        AppContext as _, Context, DisplayId, Empty, IntoElement, Render, TestAppContext, Window,
++        WindowKind, WindowOptions,
++    };
++
++    struct EmptyView;
++
++    impl Render for EmptyView {
++        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
++            Empty
++        }
++    }
++
++    #[gpui::test]
++    fn removed_inferred_output_is_not_mistaken_for_an_explicit_one(cx: &mut TestAppContext) {
++        let first = DisplayId::new(1);
++        let removed = DisplayId::new(2);
++        let layer = WindowKind::LayerShell(Default::default());
++        cx.read(|cx| {
++            assert!(cx.find_display(first).is_some());
++            assert!(cx.find_display(removed).is_none());
++            assert_eq!(resolve(cx, &layer, None, Some(removed)).unwrap(), None);
++            assert_eq!(resolve(cx, &layer, None, Some(first)).unwrap(), Some(first));
++            assert_eq!(resolve(cx, &layer, None, None).unwrap(), None);
++            assert_eq!(
++                resolve(cx, &WindowKind::Normal, Some(removed), Some(removed)).unwrap(),
++                Some(removed)
++            );
++        });
++    }
++
++    #[gpui::test]
++    async fn layer_shell_rejects_removed_explicit_output_without_using_its_sibling(
++        cx: &mut TestAppContext,
++    ) {
++        let first = DisplayId::new(1);
++        let second = DisplayId::new(2);
++        cx.test_platform().connect_display(second, None);
++        assert!(
++            cx.read(|cx| cx.find_display(first).is_some() && cx.find_display(second).is_some())
++        );
++        let built = Rc::new(Cell::new(0));
++        let open = |cx: &mut TestAppContext, display_id| {
++            let built = built.clone();
++            cx.update(|cx| {
++                cx.open_window(
++                    WindowOptions {
++                        display_id,
++                        kind: WindowKind::LayerShell(Default::default()),
++                        ..Default::default()
++                    },
++                    move |_, cx| {
++                        built.set(built.get() + 1);
++                        cx.new(|_| EmptyView)
++                    },
++                )
++            })
++        };
++        assert!(open(cx, Some(second)).await.is_ok());
++        assert_eq!(built.get(), 1);
++        cx.simulate_display_removed(second);
++        assert!(
++            cx.read(|cx| cx.find_display(first).is_some() && cx.find_display(second).is_none())
++        );
++        let error = open(cx, Some(second))
++            .await
++            .expect_err("removed explicit output must fail");
++        assert!(error.to_string().contains("requested Wayland layer output"));
++        assert_eq!(built.get(), 1, "the failed request must not build a window");
++        assert!(open(cx, None).await.is_ok());
++        assert!(open(cx, Some(first)).await.is_ok());
++        assert_eq!(built.get(), 3);
++    }
++}
 --- /dev/null
 +++ b/src/fast/presentation.rs
 @@ -0,0 +1,405 @@
@@ -462,9 +627,389 @@
 +        .unwrap();
 +    }
 +}
+--- a/src/fast/tests/mod.rs
++++ b/src/fast/tests/mod.rs
+@@ -39,4 +39,5 @@
+ mod tooltip;
+ mod tracked_entities;
+ mod truncation;
++mod wayland_output;
+ mod wheel_notifies;
+--- /dev/null
++++ b/src/fast/tests/wayland_output.rs
+@@ -0,0 +1,95 @@
++//! Owner lifetime and exact-open entry point; protocol traffic is tested separately.
++use crate::{WaylandOutputOwner, WaylandOutputRevisionOwner};
++use futures::FutureExt as _;
++use std::{
++    sync::{
++        Arc,
++        atomic::{AtomicBool, Ordering},
++    },
++    task::{Wake, Waker},
++};
++
++#[derive(Default)]
++struct WakeFlag(AtomicBool);
++impl Wake for WakeFlag {
++    fn wake(self: Arc<Self>) {
++        self.0.store(true, Ordering::SeqCst);
++    }
++}
++
++#[test]
++fn revisions_wake_waiters_and_stale_ids_cannot_become_live_again() {
++    let out = WaylandOutputOwner::new();
++    let target = out.token();
++    let owner = WaylandOutputRevisionOwner::new();
++    let revision = owner.revision();
++    assert_eq!(target, out.token());
++    assert_eq!(revision, owner.revision());
++    assert!(revision.is_current());
++    let flag = Arc::new(WakeFlag::default());
++    let waker = Waker::from(flag.clone());
++    let mut waiter = Box::pin(revision.invalidated());
++    let mut context = std::task::Context::from_waker(&waker);
++    assert!(waiter.as_mut().poll(&mut context).is_pending());
++    drop(owner); // even an unrelated output change invalidates this snapshot
++    assert!(!revision.is_current());
++    assert!(
++        flag.0.load(Ordering::SeqCst),
++        "pending waiter must be scheduled"
++    );
++    assert!(waiter.as_mut().poll(&mut context).is_ready());
++    assert!(revision.invalidated().now_or_never().is_some());
++    assert!(target.is_live());
++    drop(out);
++    let replacement = WaylandOutputOwner::new();
++    assert!(!target.is_live());
++    assert_ne!(target, replacement.token());
++    assert_ne!(target.id(), replacement.token().id());
++    assert_ne!(revision.id(), 0);
++}
++
++#[cfg(all(any(target_os = "linux", target_os = "freebsd"), feature = "wayland"))]
++mod layer {
++    use super::{WaylandOutputOwner, WaylandOutputRevisionOwner};
++    use crate::{
++        AppContext as _, Context, DisplayId, Empty, IntoElement, Render, TestAppContext, Window,
++        WindowOptions,
++    };
++    use std::{cell::Cell, rc::Rc};
++    struct Probe;
++    impl Render for Probe {
++        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
++            Empty
++        }
++    }
++
++    #[gpui::test]
++    async fn platform_without_wayland_inventory_cannot_implicitly_open_a_layer(
++        cx: &mut TestAppContext,
++    ) {
++        let (out, epoch) = (WaylandOutputOwner::new(), WaylandOutputRevisionOwner::new());
++        assert!(cx.read(|cx| cx.wayland_output_revision()).is_none());
++        assert!(cx.read(|cx| cx.wayland_output_barrier()).await.is_err());
++        let built = Rc::new(Cell::new(false));
++        let called = built.clone();
++        let result = cx
++            .update(|cx| {
++                cx.open_layer_window_on_output(
++                    WindowOptions {
++                        kind: crate::WindowKind::LayerShell(Default::default()),
++                        display_id: Some(DisplayId::new(1)),
++                        ..Default::default()
++                    },
++                    out.token(),
++                    epoch.revision(),
++                    move |_, cx| {
++                        called.set(true);
++                        cx.new(|_| Probe)
++                    },
++                )
++            })
++            .await;
++        assert!(result.is_err(), "numeric display alone is never a fallback");
++        assert!(!built.get());
++    }
++}
+--- /dev/null
++++ b/src/fast/wayland_output.rs
+@@ -0,0 +1,271 @@
++//! Evidence from the rendering connection, not output identity across processes or sessions.
++
++use crate::{App, AsyncApp, DisplayId, Entity, Render, Task, Window, WindowHandle, WindowOptions};
++use anyhow::{Result, anyhow, ensure};
++use futures::{
++    FutureExt as _,
++    channel::oneshot,
++    future::{LocalBoxFuture, Shared},
++};
++use std::{
++    fmt,
++    future::Future,
++    sync::{
++        Arc, Weak,
++        atomic::{AtomicU64, Ordering},
++    },
++};
++
++/// An opaque incarnation of one bound Wayland output. A name, display id or native object
++/// number cannot recreate this token. Keeping it does not keep the binding alive.
++#[derive(Clone)]
++pub struct WaylandOutputToken {
++    id: u64,
++    owner: Weak<()>,
++}
++
++impl WaylandOutputToken {
++    /// Nonzero, process-local correlation key. Never compare across process restarts.
++    pub fn id(&self) -> u64 {
++        self.id
++    }
++
++    /// False permanently once this binding has been retired locally.
++    pub fn is_live(&self) -> bool {
++        self.owner.strong_count() != 0
++    }
++}
++
++impl PartialEq for WaylandOutputToken {
++    fn eq(&self, other: &Self) -> bool {
++        Weak::ptr_eq(&self.owner, &other.owner)
++    }
++}
++impl Eq for WaylandOutputToken {}
++
++impl fmt::Debug for WaylandOutputToken {
++    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
++        f.debug_tuple("WaylandOutputToken").field(&self.id).finish()
++    }
++}
++
++/// Platform-side owner. Mint on bind and drop on removal or connection retirement.
++#[doc(hidden)]
++pub struct WaylandOutputOwner {
++    id: u64,
++    owner: Arc<()>,
++}
++
++impl WaylandOutputOwner {
++    /// Starts a distinct incarnation. Never wrap into a previously published key.
++    pub fn new() -> Self {
++        static NEXT: AtomicU64 = AtomicU64::new(1);
++        let id = NEXT
++            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
++            .expect("Wayland output identity space exhausted");
++        Self {
++            id,
++            owner: Arc::new(()),
++        }
++    }
++
++    /// The identity observed by clients of the owning backend.
++    pub fn token(&self) -> WaylandOutputToken {
++        WaylandOutputToken {
++            id: self.id,
++            owner: Arc::downgrade(&self.owner),
++        }
++    }
++}
++
++impl Default for WaylandOutputOwner {
++    fn default() -> Self {
++        Self::new()
++    }
++}
++
++/// Version of the whole output inventory on one connection, not the geometry epoch of
++/// the compositor. Even an unrelated bind or the first event of a new batch invalidates it.
++#[derive(Clone)]
++pub struct WaylandOutputRevision {
++    stamp: WaylandOutputToken,
++    invalidated: Shared<oneshot::Receiver<()>>,
++}
++
++impl WaylandOutputRevision {
++    /// Nonzero, process-local revision key for consumers storing a snapshot.
++    pub fn id(&self) -> u64 {
++        self.stamp.id()
++    }
++
++    /// Whether this inventory is still current on its original connection.
++    /// Compare with the app's current revision as well if it may have changed connections.
++    pub fn is_current(&self) -> bool {
++        self.stamp.is_live()
++    }
++
++    /// Wakes even if invalidation happened before the caller started waiting.
++    pub fn invalidated(&self) -> impl Future<Output = ()> + use<> {
++        self.invalidated.clone().map(|_| ())
++    }
++}
++
++impl PartialEq for WaylandOutputRevision {
++    fn eq(&self, other: &Self) -> bool {
++        self.stamp == other.stamp
++    }
++}
++impl Eq for WaylandOutputRevision {}
++
++impl fmt::Debug for WaylandOutputRevision {
++    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
++        f.debug_tuple("WaylandOutputRevision")
++            .field(&self.id())
++            .finish()
++    }
++}
++
++/// Platform-side revision lifetime. Replace on relevant wire changes and drop on disconnect.
++#[doc(hidden)]
++pub struct WaylandOutputRevisionOwner {
++    stamp: WaylandOutputOwner,
++    invalidated: Shared<oneshot::Receiver<()>>,
++    // Fields are dropped in order: publish staleness before waking subscribers.
++    _notify: oneshot::Sender<()>,
++}
++
++impl WaylandOutputRevisionOwner {
++    /// Starts a fresh revision of the inventory.
++    pub fn new() -> Self {
++        let (tx, rx) = oneshot::channel();
++        Self {
++            stamp: WaylandOutputOwner::new(),
++            invalidated: rx.shared(),
++            _notify: tx,
++        }
++    }
++
++    /// A revision handle that can never hide a later invalidation.
++    pub fn revision(&self) -> WaylandOutputRevision {
++        WaylandOutputRevision {
++            stamp: self.stamp.token(),
++            invalidated: self.invalidated.clone(),
++        }
++    }
++}
++
++impl Default for WaylandOutputRevisionOwner {
++    fn default() -> Self {
++        Self::new()
++    }
++}
++
++/// An output whose literal `wl_output.name` was received and whose current batch completed.
++#[derive(Clone, Debug)]
++pub struct WaylandOutput {
++    /// Verbatim protocol v4 name, not a guess from model, UUID or geometry.
++    pub name: String,
++    /// Exact binding; use this, rather than the display ID, to select the output.
++    pub target: WaylandOutputToken,
++    /// GPUI's display ID for this incarnation only. It can be recycled.
++    pub display_id: DisplayId,
++}
++
++/// A complete inventory as of a `wl_display.sync` on the actual rendering connection.
++/// An empty successful snapshot differs from an unavailable or incomplete inventory (error).
++#[derive(Clone, Debug)]
++pub struct WaylandOutputSnapshot {
++    /// Invalidate the entire result, including the empty case, when this revision changes.
++    pub revision: WaylandOutputRevision,
++    /// All live bindings; no incomplete records or guessed names.
++    pub outputs: Vec<WaylandOutput>,
++}
++
++/// Asynchronous, owner-thread result; never spins or dispatches a nested Wayland event loop.
++pub type WaylandOutputBarrier = LocalBoxFuture<'static, Result<WaylandOutputSnapshot>>;
++
++pub(crate) fn unsupported() -> WaylandOutputBarrier {
++    Box::pin(async { Err(anyhow!("Wayland output inventory unavailable")) })
++}
++
++impl App {
++    /// Starts a fresh barrier on the rendering connection. Call after receiving the first
++    /// geometry snapshot; awaiting a pre-existing request is not post-read evidence.
++    pub fn wayland_output_barrier(&self) -> WaylandOutputBarrier {
++        self.platform.wayland_output_barrier()
++    }
++
++    /// Reads the current local stamp without an extra protocol roundtrip. This alone does
++    /// not certify a complete inventory; obtain one with [Self::wayland_output_barrier].
++    pub fn wayland_output_revision(&self) -> Option<WaylandOutputRevision> {
++        self.platform.wayland_output_revision()
++    }
++
++    /// Requests a LayerShell role on the exact, locally live output. Pass the token and
++    /// revision from the barrier used for mapping. A revision read alone does not prove
++    /// that a barrier or the consumer's geometry checks ran.
++    ///
++    /// The revision and binding are checked in the native role request's event-loop turn.
++    /// No missing or stale target falls back to automatic placement. Success is not a
++    /// server acknowledgment, presentation, or permission to accept input.
++    pub fn open_layer_window_on_output<V: 'static + Render>(
++        &mut self,
++        mut options: WindowOptions,
++        target: WaylandOutputToken,
++        revision: WaylandOutputRevision,
++        build_root_view: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static,
++    ) -> Task<Result<WindowHandle<V>>> {
++        schedule_open(
++            self,
++            move |cx| {
++                #[cfg(all(any(target_os = "linux", target_os = "freebsd"), feature = "wayland"))]
++                let is_layer = matches!(&options.kind, crate::WindowKind::LayerShell(_));
++                #[cfg(not(all(
++                    any(target_os = "linux", target_os = "freebsd"),
++                    feature = "wayland"
++                )))]
++                let is_layer = false;
++                ensure!(
++                    is_layer,
++                    "exact Wayland output requires a LayerShell window"
++                );
++                ensure!(
++                    revision.is_current()
++                        && cx.wayland_output_revision().as_ref() == Some(&revision),
++                    "Wayland output inventory changed"
++                );
++                ensure!(target.is_live(), "Wayland output has been removed");
++                let id = cx
++                    .platform
++                    .resolve_wayland_output(&target)
++                    .ok_or_else(|| anyhow!("Wayland output is not ready on this connection"))?;
++                ensure!(
++                    options.display_id.is_none_or(|requested| requested == id),
++                    "conflicting explicit Wayland output"
++                );
++                options.display_id = Some(id);
++                Ok(options)
++            },
++            build_root_view,
++        )
++    }
++}
++
++// Both entry points preserve open_window's quit/cancel behavior. Nothing calls out to user
++// code or yields between resolving the native target and constructing the platform window.
++pub(crate) fn schedule_open<V: 'static + Render>(
++    cx: &mut App,
++    prepare: impl FnOnce(&App) -> Result<WindowOptions> + 'static,
++    build: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static,
++) -> Task<Result<WindowHandle<V>>> {
++    if cx.quitting {
++        return Task::ready(Err(anyhow!("app is quitting")));
++    }
++    cx.spawn(async move |cx: &mut AsyncApp| {
++        cx.update(|cx| {
++            ensure!(!cx.quitting, "app is quitting");
++            let options = prepare(cx)?;
++            cx.open_window_sync(options, build)
++        })
++    })
++}
 --- a/src/gpui.rs
 +++ b/src/gpui.rs
-@@ -155,6 +155,13 @@
+@@ -155,6 +155,20 @@
  pub use path_builder::*;
  pub(crate) use path_winding::*;
  pub use platform::*;
@@ -475,12 +1020,43 @@
 +#[doc(hidden)]
 +pub use fast::presentation::{FramePresentationRequest, PresentationSurfaceOwner};
 +
++pub use fast::wayland_output::{
++    WaylandOutput, WaylandOutputBarrier, WaylandOutputRevision, WaylandOutputSnapshot,
++    WaylandOutputToken,
++};
++#[doc(hidden)]
++pub use fast::wayland_output::{WaylandOutputOwner, WaylandOutputRevisionOwner};
++
  pub use profiler::*;
  pub use refineable::*;
  pub use scene::*;
 --- a/src/platform.rs
 +++ b/src/platform.rs
-@@ -1332,6 +1332,25 @@
+@@ -389,6 +389,23 @@
+ 
+     fn displays(&self) -> Vec<Rc<dyn PlatformDisplay>>;
+     fn primary_display(&self) -> Option<Rc<dyn PlatformDisplay>>;
++    /// Starts a fresh barrier on the connection used for native rendering.
++    fn wayland_output_barrier(&self) -> crate::fast::wayland_output::WaylandOutputBarrier {
++        crate::fast::wayland_output::unsupported()
++    }
++    /// Current local inventory stamp. Not a settled snapshot or a compositor epoch.
++    fn wayland_output_revision(
++        &self,
++    ) -> Option<crate::fast::wayland_output::WaylandOutputRevision> {
++        None
++    }
++    /// Resolves only a ready binding owned by this platform at this instant.
++    fn resolve_wayland_output(
++        &self,
++        _token: &crate::fast::wayland_output::WaylandOutputToken,
++    ) -> Option<DisplayId> {
++        None
++    }
+     /// Registers the callback invoked when displays may have been added or
+     /// removed, or a display's properties may have changed. GPUI rereads
+     /// [`Self::displays`] to find out what changed, so calls may be spurious.
+@@ -1332,6 +1349,25 @@
      }
      fn on_appearance_changed(&self, callback: Box<dyn FnMut()>);
      fn on_button_layout_changed(&self, _callback: Box<dyn FnMut()>) {}
@@ -532,6 +1108,15 @@
          crate::fast::composition::SurfaceStarts::clear(&mut self.fast_composition_starts);
          self.input_handlers.clear();
          self.tooltip_requests.clear();
+@@ -2027,7 +2030,7 @@
+             .active_window()
+             .filter(|_| window_bounds.is_none())
+             .and_then(|handle| cx.windows.get(handle.window_id())?.as_deref());
+-        let target_display_id = display_id.or_else(|| active_window.and_then(Window::display_id));
++        let target_display_id = crate::fast::output::pin(cx, &kind, display_id, active_window)?;
+         let display = target_display_id
+             .and_then(|display_id| cx.find_display(display_id))
+             .or_else(|| cx.primary_display());
 @@ -5190,9 +5193,11 @@
          self.invalidator.debug_assert_prepaint();
          let index = self.prepaint_index();

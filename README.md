@@ -70,10 +70,10 @@ where the public behavior matches.
 See [the gpui-base component integration guide](docs/gpui-base-components.md)
 for the compatibility decisions and how to avoid multiple state owners.
 
-## Native frame presentation (optional)
+## Native frame presentation and output inventory (optional)
 
-The stock GPUI Fast 0.1.24 runtime has no presentation receipt. To enable
-`ui::frame_presentation`, prepare the three matching patched crates and use
+The stock GPUI Fast 0.1.24 runtime has neither presentation receipts nor the live
+Wayland output inventory. To enable either feature, prepare the same three patched crates and use
 their Cargo overrides at the **application workspace root** (Python 3.12+, GNU patch):
 
 ```sh
@@ -81,7 +81,9 @@ python3 /path/to/lawn-toolkit/scripts/prepare-gpui-presentation.py "$PWD/deps/pr
 cargo build --features lawn-toolkit/native-frame-presentation --config "$PWD/deps/presentation/patch.toml"
 ```
 
-Keep using that config on subsequent builds; review the first lockfile change.
+For exact LayerShell output selection, enable `lawn-toolkit/native-output-inventory`
+instead of, or alongside, `lawn-toolkit/native-frame-presentation`. Stock builds need neither feature.
+Keep using the generated config on subsequent builds; review the first lockfile change.
 Existing GPUI overrides must be combined in the same source directories, not
 replaced. The helper does not touch Cargo's cache or enable the scroll/pointer
 patches. Register `track_frame` in the owning role's root render; after awaiting,

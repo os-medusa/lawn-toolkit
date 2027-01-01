@@ -48,13 +48,663 @@
  /// `PlatformWindow::enable_window_composition`: composition needs
 --- a/src/fast/mod.rs
 +++ b/src/fast/mod.rs
-@@ -15,4 +15,6 @@
+@@ -14,6 +14,12 @@
+ #[cfg(feature = "wayland")]
  pub(crate) mod wayland_connection;
  #[cfg(feature = "wayland")]
++pub(crate) mod wayland_layer_output;
++#[cfg(feature = "wayland")]
++pub(crate) mod wayland_outputs;
++#[cfg(feature = "wayland")]
 +pub(crate) mod wayland_presentation;
 +#[cfg(feature = "wayland")]
  pub(crate) mod wayland_viewport;
  #[cfg(feature = "wayland")]
+ pub(crate) mod wayland_wheel;
+--- /dev/null
++++ b/src/fast/wayland_layer_output.rs
+@@ -0,0 +1,33 @@
++//! Reject disappearance of a requested LayerShell output at native creation.
++
++use gpui::{DisplayId, WindowKind, WindowParams};
++
++pub(crate) fn validate(params: &WindowParams, resolved: bool) -> anyhow::Result<()> {
++    check(&params.kind, params.display_id, resolved)
++}
++
++fn check(kind: &WindowKind, target: Option<DisplayId>, resolved: bool) -> anyhow::Result<()> {
++    if matches!(kind, WindowKind::LayerShell(_)) {
++        anyhow::ensure!(
++            target.is_none() || resolved,
++            "requested Wayland layer output is no longer available"
++        );
++    }
++    Ok(())
++}
++
++#[cfg(test)]
++mod tests {
++    use gpui::{DisplayId, WindowKind};
++
++    use super::check;
++
++    #[test]
++    fn removed_explicit_layer_output_is_an_error_not_null() {
++        let layer = WindowKind::LayerShell(Default::default());
++        assert!(check(&layer, Some(DisplayId::new(2)), false).is_err());
++        assert!(check(&layer, Some(DisplayId::new(2)), true).is_ok());
++        assert!(check(&layer, None, false).is_ok());
++        assert!(check(&WindowKind::Normal, Some(DisplayId::new(2)), false).is_ok());
++    }
++}
+--- /dev/null
++++ b/src/fast/wayland_outputs/inventory.rs
+@@ -0,0 +1,153 @@
++//! An entry is allocated when its registry global appears, not when enough
++//! wl_output events have arrived to make an ordinary GPUI display.
++
++use gpui::{
++    DisplayId, WaylandOutput, WaylandOutputOwner, WaylandOutputRevision,
++    WaylandOutputRevisionOwner, WaylandOutputSnapshot, WaylandOutputToken,
++};
++use std::collections::{BTreeMap, HashSet};
++
++pub(super) enum Change<'a> {
++    Name(&'a str),
++    Property,
++    Done,
++}
++
++struct Binding<K> {
++    object: Option<K>,
++    version: u32,
++    owner: WaylandOutputOwner,
++    name: Option<String>,
++    settled: bool,
++    conflicting_names: bool,
++}
++
++pub(super) struct Inventory<K> {
++    // Registry order is only for reproducible diagnostics, never to pick an output.
++    bindings: BTreeMap<u32, Binding<K>>,
++    revision: WaylandOutputRevisionOwner,
++}
++
++impl<K: PartialEq> Inventory<K> {
++    pub(super) fn new() -> Self {
++        Self {
++            bindings: BTreeMap::new(),
++            revision: WaylandOutputRevisionOwner::new(),
++        }
++    }
++
++    pub(super) fn revision(&self) -> WaylandOutputRevision {
++        self.revision.revision()
++    }
++
++    pub(super) fn bind(
++        &mut self,
++        global: u32,
++        version: u32,
++        object: Option<K>,
++    ) -> WaylandOutputRevisionOwner {
++        self.bindings.insert(
++            global,
++            Binding {
++                object,
++                version,
++                owner: WaylandOutputOwner::new(),
++                name: None,
++                settled: false,
++                conflicting_names: false,
++            },
++        );
++        std::mem::take(&mut self.revision)
++    }
++
++    pub(super) fn remove(&mut self, global: u32) -> Option<WaylandOutputRevisionOwner> {
++        self.bindings
++            .remove(&global)
++            .map(|_| std::mem::take(&mut self.revision))
++    }
++
++    pub(super) fn change(
++        &mut self,
++        object: &K,
++        change: Change<'_>,
++    ) -> Option<WaylandOutputRevisionOwner> {
++        let binding = self
++            .bindings
++            .values_mut()
++            .find(|b| b.object.as_ref() == Some(object))?;
++        let was_settled = binding.settled;
++        match change {
++            Change::Name(name) => {
++                // Since v4 the name is unique and immutable over the global's lifetime.
++                if binding
++                    .name
++                    .as_deref()
++                    .is_some_and(|previous| previous != name)
++                {
++                    binding.conflicting_names = true;
++                } else if binding.name.is_none() {
++                    binding.name = Some(name.to_owned());
++                }
++                binding.settled = false;
++            }
++            Change::Property => binding.settled = false,
++            Change::Done => binding.settled = true,
++        }
++        (was_settled != binding.settled).then(|| std::mem::take(&mut self.revision))
++    }
++
++    pub(super) fn settling(&self) -> bool {
++        self.bindings.values().any(|b| b.version >= 4 && !b.settled)
++    }
++
++    pub(super) fn snapshot(
++        &self,
++        display: impl Fn(&K) -> Option<DisplayId>,
++    ) -> anyhow::Result<WaylandOutputSnapshot> {
++        let mut names = HashSet::new();
++        let mut outputs = Vec::with_capacity(self.bindings.len());
++        for binding in self.bindings.values() {
++            anyhow::ensure!(
++                binding.version >= 4,
++                "exact Wayland inventory requires wl_output v4"
++            );
++            anyhow::ensure!(binding.settled, "Wayland output event batch is incomplete");
++            anyhow::ensure!(
++                !binding.conflicting_names,
++                "conflicting names on one wl_output"
++            );
++            let name = binding
++                .name
++                .as_deref()
++                .filter(|n| !n.is_empty())
++                .ok_or_else(|| anyhow::anyhow!("wl_output did not provide a literal name"))?;
++            anyhow::ensure!(names.insert(name), "ambiguous wl_output name");
++            let display_id =
++                binding.object.as_ref().and_then(&display).ok_or_else(|| {
++                    anyhow::anyhow!("Wayland output not ready for native placement")
++                })?;
++            outputs.push(WaylandOutput {
++                name: name.to_owned(),
++                target: binding.owner.token(),
++                display_id,
++            });
++        }
++        Ok(WaylandOutputSnapshot {
++            revision: self.revision(),
++            outputs,
++        })
++    }
++
++    pub(super) fn resolve(
++        &self,
++        target: &WaylandOutputToken,
++        display: impl Fn(&K) -> Option<DisplayId>,
++    ) -> Option<DisplayId> {
++        self.snapshot(display)
++            .ok()?
++            .outputs
++            .into_iter()
++            .find(|row| &row.target == target)
++            .map(|row| row.display_id)
++    }
++}
+--- /dev/null
++++ b/src/fast/wayland_outputs/mod.rs
+@@ -0,0 +1,294 @@
++//! A barrier on the rendering connection, not proof of a compositor session,
++//! presentation, or the requesting client's permission to show UI.
++
++mod inventory;
++#[cfg(test)]
++mod tests;
++
++use crate::linux::{
++    DisplayConnection, WaylandClientState, WaylandClientStatePtr, WaylandConnection,
++};
++use futures::{
++    channel::oneshot,
++    future::{self, Either},
++};
++use gpui::{
++    BackgroundExecutor, DisplayId, WaylandOutputBarrier, WaylandOutputRevision,
++    WaylandOutputRevisionOwner, WaylandOutputSnapshot, WaylandOutputToken,
++};
++use gpui_util::collections::FxHashMap;
++use inventory::{Change, Inventory};
++use std::{
++    cell::RefCell,
++    time::{Duration, Instant},
++};
++use wayland_backend::client::ObjectId;
++use wayland_client::{
++    Connection, Dispatch, Proxy, QueueHandle,
++    protocol::{wl_callback, wl_output},
++};
++
++const TIMEOUT: Duration = Duration::from_secs(2);
++type Reply = anyhow::Result<WaylandOutputSnapshot>;
++
++pub(crate) struct Outputs {
++    inventory: Inventory<ObjectId>,
++    slot: Slot,
++    conn: Connection,
++    closed: bool,
++}
++
++#[derive(Clone, Copy)]
++struct Sync {
++    follow_up: bool,
++}
++
++#[derive(Default)]
++struct Slot(Option<(oneshot::Sender<Reply>, Instant)>);
++
++enum Completion {
++    Ignore,
++    Retry,
++    Reply(oneshot::Sender<Reply>, bool),
++}
++
++impl Slot {
++    fn begin(&mut self, now: Instant) -> Option<oneshot::Receiver<Reply>> {
++        if self.0.is_some() {
++            return None;
++        }
++        let (send, receive) = oneshot::channel();
++        self.0 = Some((send, now + TIMEOUT));
++        Some(receive)
++    }
++
++    fn done(&mut self, now: Instant, settling: bool, sync: Sync) -> Completion {
++        let Some((send, deadline)) = self.0.take() else {
++            return Completion::Ignore;
++        };
++        if send.is_canceled() {
++            return Completion::Ignore;
++        }
++        let expired = now >= deadline;
++        if settling && !sync.follow_up && !expired {
++            self.0 = Some((send, deadline));
++            Completion::Retry
++        } else {
++            Completion::Reply(send, expired)
++        }
++    }
++}
++
++impl Outputs {
++    pub(crate) fn new(
++        conn: &Connection,
++        globals: &FxHashMap<u32, ObjectId>,
++        outputs: &FxHashMap<ObjectId, wl_output::WlOutput>,
++    ) -> Self {
++        let mut inventory = Inventory::new();
++        for (global, id) in globals {
++            if let Some(output) = outputs.get(id) {
++                inventory.bind(*global, output.version(), Some(id.clone()));
++            } else {
++                inventory.bind(*global, 0, None);
++            }
++        }
++        Self {
++            inventory,
++            slot: Slot::default(),
++            conn: conn.clone(),
++            closed: false,
++        }
++    }
++
++    fn available(&self) -> bool {
++        !self.closed && self.conn.backend().last_error().is_none()
++    }
++
++    fn barrier(
++        &mut self,
++        qh: &QueueHandle<WaylandClientStatePtr>,
++        executor: BackgroundExecutor,
++    ) -> WaylandOutputBarrier {
++        if !self.available() {
++            return Box::pin(future::ready(Err(anyhow::anyhow!(
++                "Wayland connection unavailable"
++            ))));
++        }
++        // Busy persists even after caller cancellation/timeout until the outstanding
++        // wire callback retires (or the connection is dropped). Never attach a new
++        // caller to a sync that may have preceded that caller's G1.
++        let Some(receive) = self.slot.begin(Instant::now()) else {
++            return Box::pin(future::ready(Err(anyhow::anyhow!(
++                "Wayland output barrier busy"
++            ))));
++        };
++        // The normal calloop source flushes this request, including under socket backpressure.
++        self.conn.display().sync(qh, Sync { follow_up: false });
++        let timer = executor.timer(TIMEOUT);
++        Box::pin(async move {
++            match future::select(receive, Box::pin(timer)).await {
++                Either::Left((result, _)) => {
++                    result.map_err(|_| anyhow::anyhow!("Wayland output connection closed"))?
++                }
++                Either::Right(_) => Err(anyhow::anyhow!("Wayland output barrier timed out")),
++            }
++        })
++    }
++}
++
++// Return the retired revision to the caller. Drop after releasing the RefMut
++// (and before GPUI callbacks): invalidation may synchronously wake a custom Waker.
++pub(crate) fn unsupported(
++    state: &mut WaylandClientState,
++    global: u32,
++    version: u32,
++) -> Option<WaylandOutputRevisionOwner> {
++    Some(state.fast_outputs.inventory.bind(global, version, None))
++}
++
++pub(crate) fn bound(
++    state: &mut WaylandClientState,
++    global: u32,
++    output: &wl_output::WlOutput,
++) -> Option<WaylandOutputRevisionOwner> {
++    Some(
++        state
++            .fast_outputs
++            .inventory
++            .bind(global, output.version(), Some(output.id())),
++    )
++}
++
++pub(crate) fn removed(
++    state: &mut WaylandClientState,
++    global: u32,
++) -> Option<WaylandOutputRevisionOwner> {
++    state.fast_outputs.inventory.remove(global)
++}
++
++pub(crate) fn event(
++    state: &mut WaylandClientState,
++    output: &wl_output::WlOutput,
++    event: &wl_output::Event,
++) -> Option<WaylandOutputRevisionOwner> {
++    let change = match event {
++        wl_output::Event::Name { name } => Change::Name(name),
++        wl_output::Event::Done => Change::Done,
++        _ => Change::Property,
++    };
++    state.fast_outputs.inventory.change(&output.id(), change)
++}
++
++fn take_retired(connection: &WaylandConnection) -> Option<(Inventory<ObjectId>, Slot)> {
++    // A native observer may still hold an upgraded Rc. Stop serving new
++    // requests and revoke the prior revision and pending callback explicitly.
++    let mut state = connection.0.borrow_mut();
++    if std::mem::replace(&mut state.fast_outputs.closed, true) {
++        return None;
++    }
++    Some((
++        std::mem::replace(&mut state.fast_outputs.inventory, Inventory::new()),
++        std::mem::take(&mut state.fast_outputs.slot),
++    ))
++}
++
++pub(crate) fn retire(connection: &WaylandConnection) {
++    drop(take_retired(connection));
++}
++
++pub(crate) fn loop_ended(current: &RefCell<DisplayConnection>) {
++    // WaylandSource can fail during read/flush without calling Dispatch.
++    // Do not leave an old receipt "current" in a shutdown/quit callback.
++    let retired = match &*current.borrow() {
++        DisplayConnection::Wayland(connection) => take_retired(connection),
++        _ => None,
++    };
++    drop(retired);
++}
++
++impl Dispatch<wl_callback::WlCallback, Sync> for WaylandClientStatePtr {
++    fn event(
++        this: &mut Self,
++        _: &wl_callback::WlCallback,
++        _: wl_callback::Event,
++        sync: &Sync,
++        connection: &Connection,
++        qh: &QueueHandle<Self>,
++    ) {
++        let Some(client) = this.try_get_client() else {
++            return;
++        };
++        let mut state = client.borrow_mut();
++        let settling = state.fast_outputs.inventory.settling();
++        let (send, expired) = match state
++            .fast_outputs
++            .slot
++            .done(Instant::now(), settling, *sync)
++        {
++            Completion::Ignore => return,
++            Completion::Retry => {
++                connection.display().sync(qh, Sync { follow_up: true });
++                return;
++            }
++            Completion::Reply(send, expired) => (send, expired),
++        };
++        let result = if expired || connection.backend().last_error().is_some() {
++            Err(anyhow::anyhow!(
++                "Wayland output barrier expired or disconnected"
++            ))
++        } else {
++            state
++                .fast_outputs
++                .inventory
++                .snapshot(|id| native_display(&state, id))
++        };
++        drop(state);
++        let _ = send.send(result);
++    }
++}
++
++fn native_display(state: &WaylandClientState, id: &ObjectId) -> Option<DisplayId> {
++    (state.wl_outputs.get(id)?.is_alive() && state.outputs.contains_key(id))
++        .then(|| DisplayId::new(u64::from(id.protocol_id())))
++}
++
++pub(crate) fn barrier(connection: &DisplayConnection) -> WaylandOutputBarrier {
++    let DisplayConnection::Wayland(connection) = connection else {
++        return Box::pin(future::ready(Err(anyhow::anyhow!(
++            "no rendering Wayland connection"
++        ))));
++    };
++    let mut state = connection.0.borrow_mut();
++    let qh = state.globals.qh.clone();
++    let executor = state.globals.executor.background_executor();
++    state.fast_outputs.barrier(&qh, executor)
++}
++
++pub(crate) fn revision(connection: &DisplayConnection) -> Option<WaylandOutputRevision> {
++    let DisplayConnection::Wayland(connection) = connection else {
++        return None;
++    };
++    let state = connection.0.borrow();
++    state
++        .fast_outputs
++        .available()
++        .then(|| state.fast_outputs.inventory.revision())
++}
++
++pub(crate) fn resolve(
++    connection: &DisplayConnection,
++    target: &WaylandOutputToken,
++) -> Option<DisplayId> {
++    let DisplayConnection::Wayland(connection) = connection else {
++        return None;
++    };
++    let state = connection.0.borrow();
++    if !state.fast_outputs.available() {
++        return None;
++    }
++    state
++        .fast_outputs
++        .inventory
++        .resolve(target, |id| native_display(&state, id))
++}
+--- /dev/null
++++ b/src/fast/wayland_outputs/tests.rs
+@@ -0,0 +1,152 @@
++use super::inventory::{Change, Inventory};
++use gpui::DisplayId;
++
++fn display(id: &u32) -> Option<DisplayId> {
++    Some(DisplayId::new(*id as u64))
++}
++
++#[test]
++fn barrier_cannot_hide_partial_or_unsupported_output() {
++    let mut inventory = Inventory::new();
++    let empty = inventory.snapshot(display).unwrap();
++    assert!(empty.outputs.is_empty());
++    inventory.bind(41, 4, Some(13));
++    assert!(!empty.revision.is_current());
++    inventory.change(&13, Change::Name("DP-1"));
++    assert!(inventory.snapshot(display).is_err());
++    inventory.change(&13, Change::Done);
++    let settled = inventory.snapshot(display).unwrap();
++    assert_eq!(settled.outputs[0].name, "DP-1");
++    inventory.bind(42, 1, None);
++    assert!(!settled.revision.is_current());
++    assert!(inventory.snapshot(display).is_err());
++    let unsupported = inventory.revision();
++    inventory.remove(42);
++    assert!(!unsupported.is_current());
++    assert!(inventory.snapshot(display).is_ok());
++}
++
++#[test]
++fn stale_handle_cannot_select_same_name_and_protocol_id_again() {
++    let mut inventory = Inventory::new();
++    inventory.bind(41, 4, Some(13));
++    inventory.change(&13, Change::Name("DP-1"));
++    inventory.change(&13, Change::Done);
++    let old = inventory
++        .snapshot(display)
++        .unwrap()
++        .outputs
++        .remove(0)
++        .target;
++    inventory.remove(41);
++    inventory.bind(41, 4, Some(13));
++    inventory.change(&13, Change::Name("DP-1"));
++    inventory.change(&13, Change::Done);
++    let new = inventory
++        .snapshot(display)
++        .unwrap()
++        .outputs
++        .remove(0)
++        .target;
++    assert_ne!(old, new);
++    assert_eq!(inventory.resolve(&old, display), None);
++    assert_eq!(inventory.resolve(&new, display), display(&13));
++}
++
++#[test]
++fn partial_reconfiguration_and_ambiguous_names_refuse_exact_mapping() {
++    let mut inventory = Inventory::new();
++    inventory.bind(41, 4, Some(13));
++    inventory.change(&13, Change::Name("DP-1"));
++    inventory.change(&13, Change::Done);
++    let settled = inventory.snapshot(display).unwrap();
++    inventory.change(&13, Change::Property);
++    assert!(!settled.revision.is_current());
++    assert!(
++        inventory
++            .resolve(&settled.outputs[0].target, display)
++            .is_none()
++    );
++    inventory.change(&13, Change::Done);
++    assert_eq!(
++        inventory.resolve(&settled.outputs[0].target, display),
++        display(&13)
++    );
++    inventory.bind(42, 4, Some(17));
++    inventory.change(&17, Change::Done);
++    assert!(inventory.snapshot(display).is_err());
++    inventory.change(&17, Change::Name("DP-1"));
++    inventory.change(&17, Change::Done);
++    assert!(inventory.snapshot(display).is_err());
++    assert_eq!(inventory.resolve(&settled.outputs[0].target, display), None);
++    inventory.remove(42);
++    assert!(inventory.snapshot(|_| None).is_err());
++}
++
++#[test]
++fn late_bind_gets_one_retry_and_one_terminal_result() {
++    use super::{Completion, Slot, Sync};
++    let now = std::time::Instant::now();
++    let mut slot = Slot::default();
++    let mut receiver = slot.begin(now).unwrap();
++    assert!(matches!(
++        slot.done(now, true, Sync { follow_up: false }),
++        Completion::Retry
++    ));
++    assert!(slot.begin(now).is_none());
++    let Completion::Reply(tx, false) = slot.done(now, true, Sync { follow_up: true }) else {
++        panic!("unbounded retry")
++    };
++    tx.send(Err(anyhow::anyhow!("still incomplete"))).unwrap();
++    assert!(receiver.try_recv().unwrap().unwrap().is_err());
++}
++
++#[test]
++fn canceled_and_timed_out_requests_do_not_release_wire_slot_early() {
++    use super::{Completion, Slot, Sync, TIMEOUT};
++    let now = std::time::Instant::now();
++    let mut slot = Slot::default();
++    drop(slot.begin(now).unwrap());
++    assert!(slot.begin(now + TIMEOUT).is_none());
++    assert!(matches!(
++        slot.done(now + TIMEOUT, true, Sync { follow_up: false }),
++        Completion::Ignore
++    ));
++    let mut fresh = slot.begin(now + TIMEOUT).unwrap();
++    assert!(fresh.try_recv().unwrap().is_none());
++    let Completion::Reply(_, true) =
++        slot.done(now + TIMEOUT + TIMEOUT, true, Sync { follow_up: false })
++    else {
++        panic!("expired callback must not retry or succeed")
++    };
++    assert!(slot.begin(now + TIMEOUT + TIMEOUT).is_some());
++}
++
++#[test]
++fn complete_sibling_and_non_v4_output_are_never_a_partial_success() {
++    let mut inventory = Inventory::new();
++    inventory.bind(41, 4, Some(13));
++    inventory.change(&13, Change::Name("DP-1"));
++    inventory.change(&13, Change::Done);
++    inventory.bind(42, 3, Some(14));
++    inventory.change(&14, Change::Done);
++    assert!(inventory.snapshot(display).is_err());
++    inventory.remove(42);
++    inventory.bind(42, 4, Some(14));
++    inventory.change(&14, Change::Name("DP-2"));
++    inventory.change(&14, Change::Done);
++    let snapshot = inventory.snapshot(display).unwrap();
++    assert_eq!(snapshot.outputs.len(), 2);
++    let first = &snapshot.outputs[0].target;
++    let second = &snapshot.outputs[1].target;
++    assert_ne!(first, second);
++    assert_eq!(inventory.resolve(second, display), display(&14));
++    let retired = inventory.remove(41);
++    // Like registry dispatch: release the retired owner after leaving the state
++    // borrow, before callbacks; removal revokes the token even if its row survives.
++    drop(retired);
++    assert!(!first.is_live());
++    assert!(second.is_live());
++    assert!(!snapshot.revision.is_current());
++    assert_eq!(inventory.resolve(first, display), None);
++}
 --- /dev/null
 +++ b/src/fast/wayland_presentation/mod.rs
 @@ -0,0 +1,283 @@
@@ -508,6 +1158,40 @@
 +        assert!(p.arm(MAX_FEEDBACK + 1, None).is_ok());
 +    }
 +}
+--- a/src/linux/platform.rs
++++ b/src/linux/platform.rs
+@@ -665,6 +665,9 @@
+             .run(None, &mut (), |_| self.apply_pending_mode())
+             .log_err();
+ 
++        #[cfg(feature = "wayland")]
++        crate::fast::wayland_outputs::loop_ended(&self.connection);
++
+         let quit = self.with_common(|common| common.callbacks.quit.take());
+         if let Some(mut fun) = quit {
+             fun();
+@@ -767,6 +770,21 @@
+ 
+     fn displays(&self) -> Vec<Rc<dyn PlatformDisplay>> {
+         self.connection.borrow().displays()
++    }
++
++    #[cfg(feature = "wayland")]
++    fn wayland_output_barrier(&self) -> gpui::WaylandOutputBarrier {
++        crate::fast::wayland_outputs::barrier(&self.connection.borrow())
++    }
++
++    #[cfg(feature = "wayland")]
++    fn wayland_output_revision(&self) -> Option<gpui::WaylandOutputRevision> {
++        crate::fast::wayland_outputs::revision(&self.connection.borrow())
++    }
++
++    #[cfg(feature = "wayland")]
++    fn resolve_wayland_output(&self, token: &gpui::WaylandOutputToken) -> Option<gpui::DisplayId> {
++        crate::fast::wayland_outputs::resolve(&self.connection.borrow(), token)
+     }
+ 
+     fn on_displays_changed(&self, callback: Box<dyn FnMut()>) {
 --- a/src/linux/wayland/client.rs
 +++ b/src/linux/wayland/client.rs
 @@ -243,6 +243,7 @@
@@ -526,7 +1210,17 @@
              activation: globals.bind(&qh, 1..=1, ()).ok(),
              compositor: globals
                  .bind(
-@@ -381,14 +383,14 @@
+@@ -363,7 +365,8 @@
+ 
+ pub(crate) struct WaylandClientState {
+     serial_tracker: SerialTracker,
+-    globals: Globals,
++    pub(crate) globals: Globals,
++    pub(crate) fast_outputs: crate::fast::wayland_outputs::Outputs,
+     pub(super) gpu_context: GpuContext,
+     pub(super) compositor_gpu: Option<CompositorGpuHint>,
+     wl_seat: wl_seat::WlSeat, // TODO: Multi seat support
+@@ -381,14 +384,14 @@
      composing: bool,
      last_ime_cursor_rectangle: Option<ImeCursorRectangle>,
      // Surface to Window mapping
@@ -544,7 +1238,7 @@
      // Registry global names of the outputs, for `global_remove`.
      output_globals: FxHashMap<u32, ObjectId>,
      keyboard_layout: LinuxKeyboardLayout,
-@@ -607,7 +609,7 @@
+@@ -607,7 +610,7 @@
      }
  
      /// Returns the client, or `None` if it was dropped, for example by a switch to headless mode.
@@ -553,7 +1247,85 @@
          self.0.upgrade()
      }
  
-@@ -1698,7 +1700,7 @@
+@@ -889,10 +892,11 @@
+ /// A connection to the Wayland compositor.
+ ///
+ /// Not `Clone`: dropping it tears down the connection and its event-loop sources.
+-pub(crate) struct WaylandConnection(Rc<RefCell<WaylandClientState>>);
++pub(crate) struct WaylandConnection(pub(crate) Rc<RefCell<WaylandClientState>>);
+ 
+ impl Drop for WaylandConnection {
+     fn drop(&mut self) {
++        crate::fast::wayland_outputs::retire(self);
+         let (loop_handle, registrations) = {
+             let mut state = self.0.borrow_mut();
+             (
+@@ -1072,6 +1076,11 @@
+ 
+         let state = Rc::new(RefCell::new(WaylandClientState {
+             serial_tracker: SerialTracker::new(),
++            fast_outputs: crate::fast::wayland_outputs::Outputs::new(
++                &conn,
++                &output_globals,
++                &wl_outputs,
++            ),
+             globals,
+             gpu_context,
+             compositor_gpu,
+@@ -1333,6 +1342,7 @@
+                 .find(|(id, _)| id.protocol_id() as u64 == target_protocol_id)
+                 .map(|(_, output)| output.clone())
+         });
++        crate::fast::wayland_layer_output::validate(&params, target_output.is_some())?;
+ 
+         let appearance = state.common.borrow().appearance;
+         let compositor_gpu = state.compositor_gpu.take();
+@@ -1614,6 +1624,7 @@
+         qh: &QueueHandle<Self>,
+     ) {
+         let client = this.get_client();
++        let fast_retired;
+         let mut state = client.borrow_mut();
+ 
+         match event {
+@@ -1638,20 +1649,28 @@
+                 }
+                 "wl_output" => {
+                     let Ok(version) = wl_output_version(version) else {
++                        fast_retired =
++                            crate::fast::wayland_outputs::unsupported(&mut state, name, version);
++                        drop(state);
++                        drop(fast_retired);
+                         log::error!("ignoring wl_output below the required version");
+                         return;
+                     };
+                     let output = registry.bind::<wl_output::WlOutput, _, _>(name, version, qh, ());
++                    fast_retired = crate::fast::wayland_outputs::bound(&mut state, name, &output);
+ 
+                     state
+                         .in_progress_outputs
+                         .insert(output.id(), InProgressOutput::default());
+                     state.output_globals.insert(name, output.id());
+                     state.wl_outputs.insert(output.id(), output);
++                    drop(state);
++                    drop(fast_retired);
+                 }
+                 _ => {}
+             },
+             wl_registry::Event::GlobalRemove { name } => {
++                fast_retired = crate::fast::wayland_outputs::removed(&mut state, name);
+                 let Some(id) = state.output_globals.remove(&name) else {
+                     return;
+                 };
+@@ -1664,6 +1683,7 @@
+                 }
+                 if was_complete {
+                     drop(state);
++                    drop(fast_retired);
+                     this.report_displays_changed();
+                 }
+             }
+@@ -1698,7 +1718,7 @@
  impl Dispatch<WlCallback, ObjectId> for WaylandClientStatePtr {
      fn event(
          state: &mut WaylandClientStatePtr,
@@ -562,7 +1334,7 @@
          event: wl_callback::Event,
          surface_id: &ObjectId,
          _: &Connection,
-@@ -1714,6 +1716,7 @@
+@@ -1714,6 +1734,7 @@
          // The callback's timestamp uses a clock the protocol leaves unspecified,
          // so frame timing measures from receipt, as the other platforms do.
          if let wl_callback::Event::Done { .. } = event {
@@ -570,6 +1342,25 @@
              window.frame_callback_fired(PlatformFrameSignal::capture(Instant::now));
          }
      }
+@@ -1759,8 +1780,10 @@
+         _: &QueueHandle<Self>,
+     ) {
+         let client = this.get_client();
++        let fast_retired;
+         let mut state = client.borrow_mut();
+ 
++        fast_retired = crate::fast::wayland_outputs::event(&mut state, output, &event);
+         let Some(in_progress_output) = state.in_progress_outputs.get_mut(&output.id()) else {
+             return;
+         };
+@@ -1801,6 +1824,7 @@
+                 state.outputs.insert(id.clone(), complete.clone());
+                 let windows = state.windows.values().cloned().collect::<Vec<_>>();
+                 drop(state);
++                drop(fast_retired);
+                 for window in windows {
+                     window.handle_output_changed(&id, &complete);
+                 }
 --- a/src/linux/wayland/window.rs
 +++ b/src/linux/wayland/window.rs
 @@ -136,9 +136,10 @@
