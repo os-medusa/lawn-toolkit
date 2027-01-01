@@ -184,3 +184,33 @@ fn invalidation_before_worker_delivery_never_publishes_superseded_rows() {
     assert!(!observed.borrow().is_empty());
     assert!(observed.borrow().iter().all(|rows| rows == &["current"]));
 }
+
+#[test]
+fn absent_bundle_root_then_external_manifest_replacement_invalidate_without_manual_scan() {
+    let tmp = tempfile::tempdir().unwrap();
+    let source = tmp.path().join("separate");
+    fs::create_dir(&source).unwrap();
+    let file = source.join("manifest");
+    let plist = |name: &str| {
+        format!("<plist><dict><key>CFBundleName</key><string>{name}</string></dict></plist>")
+    };
+    fs::write(&file, plist("before")).unwrap();
+
+    let apps = tmp.path().join("new/Applications");
+    let ev = EventLoop::new().unwrap();
+    let r = ApplicationRegistry::create(&ev, vec![], vec![apps.clone()]);
+    let empty = settled_after(&ev, &r, 0);
+    assert_eq!(empty.entries().unwrap().len(), 0);
+
+    let contents = apps.join("Sample.app/Contents");
+    fs::create_dir_all(&contents).unwrap();
+    symlink(&file, contents.join("Info.plist")).unwrap();
+    let installed = settled_after(&ev, &r, empty.revision());
+    assert_eq!(installed.entries().unwrap()[0].name, "before");
+
+    let replacement = source.join("next");
+    fs::write(&replacement, plist("after")).unwrap();
+    fs::rename(replacement, file).unwrap();
+    let updated = settled_after(&ev, &r, installed.revision());
+    assert_eq!(updated.entries().unwrap()[0].name, "after");
+}
