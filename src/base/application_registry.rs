@@ -13,8 +13,6 @@ use super::{
 use std::{
     cell::{Cell, RefCell},
     collections::BTreeMap,
-    ffi::OsStr,
-    fs,
     path::{Path, PathBuf},
     rc::{Rc, Weak},
     time::{Duration, Instant},
