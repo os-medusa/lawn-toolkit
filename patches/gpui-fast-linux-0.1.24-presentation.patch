@@ -1,3 +1,46 @@
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -52,6 +52,7 @@
+     "wayland-client",
+     "wayland-cursor",
+     "wayland-protocols",
++    "dep:wayland-scanner",
+     "wayland-protocols-plasma",
+     "wayland-protocols-wlr",
+     "filedescriptor",
+@@ -203,6 +204,10 @@
+ ]
+ optional = true
+ 
++[target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies.wayland-scanner]
++version = "0.31"
++optional = true
++
+ [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies.wayland-client]
+ version = "0.31.11"
+ optional = true
+--- a/Cargo.toml.orig
++++ b/Cargo.toml.orig
+@@ -23,7 +23,7 @@
+ [features]
+ default = ["wayland", "x11"]
+ test-support = ["gpui/test-support"]
+-wayland = ["dep:accesskit_unix", "gpui_renderer_wgpu", "ashpd/wayland", "calloop-wayland-source", "wayland-backend", "wayland-client", "wayland-cursor", "wayland-protocols", "wayland-protocols-plasma", "wayland-protocols-wlr", "filedescriptor", "memmap2", "xkbcommon", "open", "gpui/wayland", "uuid/v5"]
++wayland = ["dep:accesskit_unix", "gpui_renderer_wgpu", "ashpd/wayland", "calloop-wayland-source", "wayland-backend", "wayland-client", "wayland-cursor", "wayland-protocols", "dep:wayland-scanner", "wayland-protocols-plasma", "wayland-protocols-wlr", "filedescriptor", "memmap2", "xkbcommon", "open", "gpui/wayland", "uuid/v5"]
+ x11 = ["dep:accesskit_unix", "gpui_renderer_wgpu", "ashpd", "as-raw-xcb-connection", "x11rb", "xkbcommon/x11", "xim", "open"]
+ 
+ [target."cfg(any(target_os = \"linux\", target_os = \"freebsd\"))".dependencies]
+@@ -139,6 +139,10 @@
+ features = ["client_system", "dlopen", "log"]
+ optional = true
+ 
++[target."cfg(any(target_os = \"linux\", target_os = \"freebsd\"))".dependencies.wayland-scanner]
++version = "0.31"
++optional = true
++
+ [target."cfg(any(target_os = \"linux\", target_os = \"freebsd\"))".dependencies.wayland-client]
+ version = "0.31.11"
+ optional = true
 --- a/src/fast/composition/wayland.rs
 +++ b/src/fast/composition/wayland.rs
 @@ -32,8 +32,7 @@
@@ -46,10 +89,319 @@
  }
  
  /// `PlatformWindow::enable_window_composition`: composition needs
+--- /dev/null
++++ b/src/fast/lawn_display_instance/lawn-display-instance-v1.xml
+@@ -0,0 +1,33 @@
++<?xml version="1.0" encoding="UTF-8"?>
++<protocol name="lawn_display_instance_v1">
++  <copyright>SPDX-License-Identifier: BSD-3-Clause</copyright>
++  <interface name="lawn_display_instance_v1" version="1">
++    <description summary="public advisory display instance correlation">
++      A read-only observation of the native desktop compositor instance and
++      seat label, using the same public correlation fields as DisplayConfig1.
++      One identity event is sent when the object is bound. The event does
++      not change during this global's lifetime.
++
++      The fields are not credentials, authentication, session admission,
++      role grants, output identity, visibility, or presentation receipts.
++      A matching value from another transport is only an advisory
++      correlation, not proof that the other party has any authority.
++      Invalidate the observation on global removal, connection loss or
++      independent display service owner/context changes.
++    </description>
++    <request name="destroy" type="destructor">
++      <description summary="release the observation object"/>
++    </request>
++    <event name="identity">
++      <description summary="one immutable public correlation tuple">
++        Both fields belong to the compositor's existing native desktop
++        display owner. The instance label is process-lifetime correlation,
++        not a persistent host identifier. The seat label is the existing
++        DisplayConfig seat correlation label, not a client-side wl_seat ID.
++        The event is not a statement about the session lock or readiness.
++      </description>
++      <arg name="instance_id" type="string"/>
++      <arg name="seat_id" type="string"/>
++    </event>
++  </interface>
++</protocol>
+--- /dev/null
++++ b/src/fast/lawn_display_instance/mod.rs
+@@ -0,0 +1,143 @@
++//! Read-only public labels from a global on this GPUI renderer, not a session/role grant.
++
++mod state;
++mod wire;
++
++use crate::linux::{DisplayConnection, WaylandClientStatePtr};
++use futures::channel::oneshot;
++use gpui::{LawnDisplayInstanceObservation, WaylandLifetimeOwner};
++use state::Bindings;
++use std::{cell::RefCell, rc::Rc};
++use wayland_client::{
++    Connection, Dispatch, Proxy, QueueHandle, globals::GlobalList, protocol::wl_registry,
++};
++use wire::lawn_display_instance_v1::{Event, LawnDisplayInstanceV1};
++
++// The connection wrapper and event dispatch share this state. Reading it does not
++// borrow WaylandClientState: platform callbacks can run under an outer mutable borrow.
++#[derive(Clone)]
++pub(crate) struct Observer(Rc<RefCell<State>>);
++
++struct State {
++    bindings: Bindings<LawnDisplayInstanceV1>,
++    revision: WaylandLifetimeOwner,
++}
++
++impl Observer {
++    pub(crate) fn new(globals: &GlobalList, qh: &QueueHandle<WaylandClientStatePtr>) -> Self {
++        let mut observer = State {
++            bindings: Bindings::new(),
++            revision: Default::default(),
++        };
++        globals.contents().with_list(|list| {
++            for global in list {
++                if global.interface == LawnDisplayInstanceV1::interface().name {
++                    observer.add(globals.registry(), qh, global.name, global.version);
++                }
++            }
++        });
++        Self(Rc::new(RefCell::new(observer)))
++    }
++
++    fn snapshot(
++        &self,
++        host: &gpui::WaylandConnectionObservation,
++    ) -> Option<LawnDisplayInstanceObservation> {
++        host.is_current().then(|| {
++            let state = self.0.borrow();
++            state
++                .revision
++                .lawn_display_instance(host, state.bindings.labels())
++        })
++    }
++}
++
++impl State {
++    fn add(
++        &mut self,
++        registry: &wl_registry::WlRegistry,
++        qh: &QueueHandle<WaylandClientStatePtr>,
++        name: u32,
++        version: u32,
++    ) {
++        if let Some(old) = self.bindings.add(name, || {
++            (version >= 1).then(|| registry.bind(name, 1, qh, name))
++        }) {
++            old.destroy();
++        }
++    }
++
++    // Invalidate immediately; wake after releasing the client state borrow.
++    fn advance(&mut self) -> Option<oneshot::Sender<()>> {
++        std::mem::take(&mut self.revision).retire()
++    }
++}
++
++pub(crate) fn registry_event(
++    client: &WaylandClientStatePtr,
++    registry: &wl_registry::WlRegistry,
++    event: &wl_registry::Event,
++    qh: &QueueHandle<WaylandClientStatePtr>,
++) -> bool {
++    let relevant_add = matches!(event, wl_registry::Event::Global { interface, .. }
++        if interface == LawnDisplayInstanceV1::interface().name);
++    if !relevant_add && !matches!(event, wl_registry::Event::GlobalRemove { .. }) {
++        return false;
++    }
++    let Some(client) = client.try_get_client() else {
++        return false;
++    };
++    let shared = client.borrow().fast_display_instance.clone();
++    let mut observer = shared.0.borrow_mut();
++    match event {
++        wl_registry::Event::Global { name, version, .. } => {
++            observer.add(registry, qh, *name, *version)
++        }
++        wl_registry::Event::GlobalRemove { name } => match observer.bindings.remove(*name) {
++            Some(Some(p)) => p.destroy(),
++            Some(None) => (),
++            None => return false,
++        },
++        _ => return false,
++    }
++    let notify = observer.advance();
++    drop(observer);
++    drop(notify);
++    true
++}
++
++impl Dispatch<LawnDisplayInstanceV1, u32> for WaylandClientStatePtr {
++    fn event(
++        this: &mut Self,
++        proxy: &LawnDisplayInstanceV1,
++        event: Event,
++        name: &u32,
++        _: &Connection,
++        _: &QueueHandle<Self>,
++    ) {
++        let Some(client) = this.try_get_client() else {
++            return;
++        };
++        let Event::Identity {
++            instance_id,
++            seat_id,
++        } = event;
++        let shared = client.borrow().fast_display_instance.clone();
++        let mut observer = shared.0.borrow_mut();
++        if observer
++            .bindings
++            .identity(*name, proxy, instance_id, seat_id)
++        {
++            let notify = observer.advance();
++            drop(observer);
++            drop(notify);
++        }
++    }
++}
++
++pub(crate) fn snapshot(connection: &DisplayConnection) -> Option<LawnDisplayInstanceObservation> {
++    let DisplayConnection::Wayland(connection) = connection else {
++        return None;
++    };
++    connection.2.snapshot(&connection.1)
++}
+--- /dev/null
++++ b/src/fast/lawn_display_instance/state.rs
+@@ -0,0 +1,103 @@
++use std::{collections::BTreeMap, sync::Arc};
++
++enum Evidence {
++    Pending,
++    Labels(Arc<str>, Arc<str>),
++    Invalid,
++}
++
++/// Keys are live registry global names; the object's native identity additionally
++/// distinguishes re-bindings whose global names or object IDs have been recycled.
++pub(super) struct Bindings<P>(BTreeMap<u32, Option<(P, Evidence)>>);
++
++impl<P: PartialEq> Bindings<P> {
++    pub(super) fn new() -> Self {
++        Self(BTreeMap::new())
++    }
++
++    pub(super) fn add(&mut self, name: u32, bind: impl FnOnce() -> Option<P>) -> Option<P> {
++        use std::collections::btree_map::Entry;
++        match self.0.entry(name) {
++            Entry::Vacant(v) => {
++                v.insert(bind().map(|p| (p, Evidence::Pending)));
++                None
++            }
++            // Two advertisements for one live name are inconsistent.
++            Entry::Occupied(mut o) => o.insert(None).map(|(p, _)| p),
++        }
++    }
++
++    pub(super) fn remove(&mut self, name: u32) -> Option<Option<P>> {
++        self.0.remove(&name).map(|b| b.map(|(p, _)| p))
++    }
++
++    pub(super) fn identity(&mut self, name: u32, proxy: &P, i: String, s: String) -> bool {
++        let Some(Some((current, evidence))) = self.0.get_mut(&name) else {
++            return false;
++        };
++        if proxy != current || matches!(evidence, Evidence::Invalid) {
++            return false;
++        }
++        *evidence = if matches!(evidence, Evidence::Pending) && !i.is_empty() && !s.is_empty() {
++            Evidence::Labels(i.into(), s.into())
++        } else {
++            // The protocol promises *one* event, even if a second tuple matches.
++            Evidence::Invalid
++        };
++        true
++    }
++
++    pub(super) fn labels(&self) -> Option<(Arc<str>, Arc<str>)> {
++        if self.0.len() != 1 {
++            return None;
++        }
++        match self.0.values().next()? {
++            Some((_, Evidence::Labels(i, s))) => Some((i.clone(), s.clone())),
++            _ => None,
++        }
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::Bindings;
++
++    #[test]
++    fn only_a_single_live_unambiguous_binding_can_supply_labels() {
++        let mut b = Bindings::new();
++        assert_eq!(b.labels(), None);
++        b.add(7, || Some(1));
++        assert_eq!(b.labels(), None);
++        assert!(b.identity(7, &1, "i".into(), "s".into()));
++        assert_eq!(b.labels().unwrap().0.as_ref(), "i");
++        b.add(8, || Some(2));
++        assert_eq!(b.labels(), None);
++        assert!(b.identity(8, &2, "other".into(), "s".into()));
++        assert_eq!(b.labels(), None);
++        assert_eq!(b.remove(7), Some(Some(1)));
++        assert_eq!(b.labels().unwrap().0.as_ref(), "other");
++        b.remove(8);
++        b.add(8, || Some(3));
++        assert!(!b.identity(8, &2, "stale".into(), "s".into()));
++        assert_eq!(b.labels(), None);
++        assert!(b.identity(8, &3, "new".into(), "s".into()));
++    }
++
++    #[test]
++    fn empty_or_repeated_identity_withdraws_until_a_new_binding() {
++        for first in ["", "a"] {
++            let mut b = Bindings::new();
++            b.add(2, || Some(10));
++            b.identity(2, &10, first.into(), "seat".into());
++            assert_eq!(b.labels().is_some(), !first.is_empty());
++            b.identity(2, &10, "a".into(), "seat".into());
++            assert_eq!(b.labels(), None);
++            assert!(!b.identity(2, &10, "b".into(), "seat".into()));
++            assert_eq!(
++                b.add(2, || panic!("duplicate global must not bind again")),
++                Some(10)
++            );
++            assert_eq!(b.labels(), None);
++        }
++    }
++}
+--- /dev/null
++++ b/src/fast/lawn_display_instance/wire.rs
+@@ -0,0 +1,14 @@
++//! Generated from the existing Lawn compositor v1 advisory interface.
++//! XML source: os-medusa/lawn-compositor b9714f36, protocols/lawn-display-instance-v1.xml
++//! (BSD-3-Clause, notice retained in the XML).
++
++pub mod __interfaces {
++    wayland_scanner::generate_interfaces!(
++        "src/fast/lawn_display_instance/lawn-display-instance-v1.xml"
++    );
++}
++use self::__interfaces::LAWN_DISPLAY_INSTANCE_V1_INTERFACE;
++use wayland_client;
++wayland_scanner::generate_client_code!(
++    "src/fast/lawn_display_instance/lawn-display-instance-v1.xml"
++);
 --- a/src/fast/mod.rs
 +++ b/src/fast/mod.rs
-@@ -14,6 +14,16 @@
+@@ -12,8 +12,20 @@
+ #[cfg(any(feature = "wayland", feature = "x11"))]
+ pub(crate) mod popup_host;
  #[cfg(feature = "wayland")]
++pub(crate) mod lawn_display_instance;
++#[cfg(feature = "wayland")]
  pub(crate) mod wayland_connection;
  #[cfg(feature = "wayland")]
 +pub(crate) mod wayland_gpu_hint;
@@ -1348,7 +1700,19 @@
          let quit = self.with_common(|common| common.callbacks.quit.take());
          if let Some(mut fun) = quit {
              fun();
-@@ -769,6 +772,26 @@
+@@ -761,6 +764,11 @@
+         log::info!("unhide_other_apps is not implemented on Linux, ignoring the call")
+     }
+ 
++    #[cfg(feature = "wayland")]
++    fn lawn_display_instance_observation(&self) -> Option<gpui::LawnDisplayInstanceObservation> {
++        crate::fast::lawn_display_instance::snapshot(&self.connection.borrow())
++    }
++
+     fn primary_display(&self) -> Option<Rc<dyn PlatformDisplay>> {
+         self.connection.borrow().primary_display()
+     }
+@@ -769,6 +777,26 @@
          self.connection.borrow().displays()
      }
  
@@ -1414,7 +1778,7 @@
              activation: globals.bind(&qh, 1..=1, ()).ok(),
              compositor: globals
                  .bind(
-@@ -362,8 +364,10 @@
+@@ -362,8 +364,11 @@
  }
  
  pub(crate) struct WaylandClientState {
@@ -1422,11 +1786,12 @@
      serial_tracker: SerialTracker,
 -    globals: Globals,
 +    pub(crate) globals: Globals,
++    pub(crate) fast_display_instance: crate::fast::lawn_display_instance::Observer,
 +    pub(crate) fast_outputs: crate::fast::wayland_outputs::Outputs,
      pub(super) gpu_context: GpuContext,
      pub(super) compositor_gpu: Option<CompositorGpuHint>,
      wl_seat: wl_seat::WlSeat, // TODO: Multi seat support
-@@ -381,14 +385,14 @@
+@@ -381,14 +386,14 @@
      composing: bool,
      last_ime_cursor_rectangle: Option<ImeCursorRectangle>,
      // Surface to Window mapping
@@ -1444,7 +1809,7 @@
      // Registry global names of the outputs, for `global_remove`.
      output_globals: FxHashMap<u32, ObjectId>,
      keyboard_layout: LinuxKeyboardLayout,
-@@ -607,7 +611,7 @@
+@@ -607,7 +612,7 @@
      }
  
      /// Returns the client, or `None` if it was dropped, for example by a switch to headless mode.
@@ -1453,7 +1818,7 @@
          self.0.upgrade()
      }
  
-@@ -889,10 +893,14 @@
+@@ -889,10 +894,15 @@
  /// A connection to the Wayland compositor.
  ///
  /// Not `Clone`: dropping it tears down the connection and its event-loop sources.
@@ -1461,6 +1826,7 @@
 +pub(crate) struct WaylandConnection(
 +    pub(crate) Rc<RefCell<WaylandClientState>>,
 +    pub(crate) crate::fast::wayland_lifecycle::ConnectionObservation,
++    pub(crate) crate::fast::lawn_display_instance::Observer,
 +);
  
  impl Drop for WaylandConnection {
@@ -1469,7 +1835,7 @@
          let (loop_handle, registrations) = {
              let mut state = self.0.borrow_mut();
              (
-@@ -1041,7 +1049,8 @@
+@@ -1041,7 +1051,8 @@
              Ok(())
          })?;
  
@@ -1479,23 +1845,25 @@
          let gpu_context = Rc::new(RefCell::new(None));
  
          let (frame_ping, frame_ping_source) =
-@@ -1049,8 +1058,10 @@
+@@ -1049,8 +1060,11 @@
          let seat = seat.context("Wayland compositor does not provide wl_seat")?;
          let foreground_executor = common.borrow().foreground_executor.clone();
          let background_executor = foreground_executor.background_executor();
 +        let (fast_host_lifetime, fast_host) = crate::fast::wayland_lifecycle::host(&conn);
++        let fast_display_instance = crate::fast::lawn_display_instance::Observer::new(&globals, &qh);
          let globals = Globals::new(
              globals,
 +            Clone::clone(&fast_host),
              foreground_executor,
              qh.clone(),
              seat.clone(),
-@@ -1071,7 +1082,13 @@
+@@ -1071,7 +1085,14 @@
          let cursor = Cursor::new(&conn, &globals, 24);
  
          let state = Rc::new(RefCell::new(WaylandClientState {
 +            fast_host_lifetime,
              serial_tracker: SerialTracker::new(),
++            fast_display_instance: Clone::clone(&fast_display_instance),
 +            fast_outputs: crate::fast::wayland_outputs::Outputs::new(
 +                &conn,
 +                &output_globals,
@@ -1504,16 +1872,16 @@
              globals,
              gpu_context,
              compositor_gpu,
-@@ -1156,7 +1173,7 @@
+@@ -1156,7 +1177,7 @@
          }));
  
          // From here on, `Drop` removes whatever was registered if a later step fails.
 -        let client = Self(state);
-+        let client = Self(state, fast_host);
++        let client = Self(state, fast_host, fast_display_instance);
          let pointer = WaylandClientStatePtr(Rc::downgrade(&client.0));
  
          client.register_source(
-@@ -1238,8 +1255,10 @@
+@@ -1238,8 +1259,10 @@
          let mut pointer = pointer;
          event_queue
              .roundtrip(&mut pointer)
@@ -1526,7 +1894,7 @@
  
          client.register_source(
              crate::fast::wayland_connection::insert_source(&handle, conn, event_queue, pointer),
-@@ -1333,6 +1352,7 @@
+@@ -1333,6 +1356,7 @@
                  .find(|(id, _)| id.protocol_id() as u64 == target_protocol_id)
                  .map(|(_, output)| output.clone())
          });
@@ -1534,7 +1902,7 @@
  
          let appearance = state.common.borrow().appearance;
          let compositor_gpu = state.compositor_gpu.take();
-@@ -1540,70 +1560,6 @@
+@@ -1540,70 +1564,6 @@
      }
  }
  
@@ -1605,15 +1973,19 @@
  impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for WaylandClientStatePtr {
      fn event(
          this: &mut Self,
-@@ -1614,6 +1570,7 @@
+@@ -1613,7 +1573,11 @@
+         _: &Connection,
          qh: &QueueHandle<Self>,
      ) {
++        if crate::fast::lawn_display_instance::registry_event(this, registry, &event, qh) {
++            return;
++        }
          let client = this.get_client();
 +        let fast_retired;
          let mut state = client.borrow_mut();
  
          match event {
-@@ -1638,20 +1595,28 @@
+@@ -1638,20 +1602,28 @@
                  }
                  "wl_output" => {
                      let Ok(version) = wl_output_version(version) else {
@@ -1642,7 +2014,7 @@
                  let Some(id) = state.output_globals.remove(&name) else {
                      return;
                  };
-@@ -1664,6 +1629,7 @@
+@@ -1664,6 +1636,7 @@
                  }
                  if was_complete {
                      drop(state);
@@ -1650,7 +2022,7 @@
                      this.report_displays_changed();
                  }
              }
-@@ -1698,7 +1664,7 @@
+@@ -1698,7 +1671,7 @@
  impl Dispatch<WlCallback, ObjectId> for WaylandClientStatePtr {
      fn event(
          state: &mut WaylandClientStatePtr,
@@ -1659,7 +2031,7 @@
          event: wl_callback::Event,
          surface_id: &ObjectId,
          _: &Connection,
-@@ -1714,6 +1680,7 @@
+@@ -1714,6 +1687,7 @@
          // The callback's timestamp uses a clock the protocol leaves unspecified,
          // so frame timing measures from receipt, as the other platforms do.
          if let wl_callback::Event::Done { .. } = event {
@@ -1667,7 +2039,7 @@
              window.frame_callback_fired(PlatformFrameSignal::capture(Instant::now));
          }
      }
-@@ -1759,8 +1726,10 @@
+@@ -1759,8 +1733,10 @@
          _: &QueueHandle<Self>,
      ) {
          let client = this.get_client();
@@ -1678,7 +2050,7 @@
          let Some(in_progress_output) = state.in_progress_outputs.get_mut(&output.id()) else {
              return;
          };
-@@ -1801,6 +1770,7 @@
+@@ -1801,6 +1777,7 @@
                  state.outputs.insert(id.clone(), complete.clone());
                  let windows = state.windows.values().cloned().collect::<Vec<_>>();
                  drop(state);

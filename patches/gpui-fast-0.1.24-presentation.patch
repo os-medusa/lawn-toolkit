@@ -75,6 +75,108 @@
  
  /// Visibility and ancestor clips come from the existing managed surface tree.
 --- /dev/null
++++ b/src/fast/lawn_display_instance.rs
+@@ -0,0 +1,99 @@
++//! Optional, public correlation labels, observed on GPUI's rendering connection.
++
++use super::wayland_lifecycle::Lifetime;
++use crate::{App, WaylandConnectionObservation, WaylandLifetimeOwner};
++use futures::future::select;
++use std::{future::Future, sync::Arc};
++
++/// One observation on the live Wayland renderer. Absence of labels is observable too.
++/// Matching a bus service's tuple does not prove identity, permissions or UI readiness.
++#[derive(Clone)]
++pub struct LawnDisplayInstanceObservation {
++    revision: Lifetime,
++    connection: WaylandConnectionObservation,
++    labels: Option<(Arc<str>, Arc<str>)>,
++}
++
++impl LawnDisplayInstanceObservation {
++    /// The renderer connection on which these globals were observed.
++    pub fn connection(&self) -> &WaylandConnectionObservation {
++        &self.connection
++    }
++
++    /// The literal (instance_id, seat_id) pair, only while this observation is current.
++    pub fn labels(&self) -> Option<(&str, &str)> {
++        if !self.is_current() {
++            return None;
++        }
++        self.labels.as_ref().map(|(i, s)| (&**i, &**s))
++    }
++
++    /// False after a relevant registry/identity change or renderer disconnect.
++    pub fn is_current(&self) -> bool {
++        self.revision.is_current() && self.connection.is_current()
++    }
++
++    /// Completes even if the labels changed before the caller started waiting.
++    /// Re-read from the current app after invalidation; do not reuse these labels.
++    pub fn invalidated(&self) -> impl Future<Output = ()> + use<> {
++        let revision = self.revision.invalidated();
++        let connection = self.connection.retired();
++        async move {
++            futures::pin_mut!(revision, connection);
++            let _ = select(revision, connection).await;
++        }
++    }
++}
++
++impl WaylandLifetimeOwner {
++    #[doc(hidden)]
++    pub fn lawn_display_instance(
++        &self,
++        connection: &WaylandConnectionObservation,
++        labels: Option<(Arc<str>, Arc<str>)>,
++    ) -> LawnDisplayInstanceObservation {
++        LawnDisplayInstanceObservation {
++            revision: self.lifetime(),
++            connection: connection.clone(),
++            labels,
++        }
++    }
++}
++
++impl App {
++    /// Observes the optional Lawn display-instance protocol without opening a window,
++    /// another socket or another event loop. `None` means no supported live renderer;
++    /// an observation without labels can be awaited for a later protocol change.
++    pub fn lawn_display_instance_observation(&self) -> Option<LawnDisplayInstanceObservation> {
++        self.platform.lawn_display_instance_observation()
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use crate::WaylandLifetimeOwner;
++
++    #[test]
++    fn a_known_pair_does_not_survive_revision_or_connection_loss() {
++        use futures::FutureExt as _;
++        let mut host = WaylandLifetimeOwner::default();
++        let conn = host.connection(|| true);
++        let mut generation = WaylandLifetimeOwner::default();
++        let missing = generation.lawn_display_instance(&conn, None);
++        assert!(missing.is_current());
++        assert_eq!(missing.labels(), None);
++        assert!(missing.invalidated().now_or_never().is_none());
++        drop(generation.retire());
++        assert!(missing.invalidated().now_or_never().is_some());
++        assert!(!missing.is_current());
++
++        let fresh_generation = WaylandLifetimeOwner::default();
++        let current =
++            fresh_generation.lawn_display_instance(&conn, Some(("instance".into(), "seat".into())));
++        assert_eq!(current.labels(), Some(("instance", "seat")));
++        assert_eq!(current.connection(), &conn);
++        drop(host.retire());
++        assert_eq!(current.labels(), None);
++        assert!(current.invalidated().now_or_never().is_some());
++    }
++}
+--- /dev/null
 +++ b/src/fast/layer_surface_configure.rs
 @@ -0,0 +1,207 @@
 +//! Read-only observations of accepted Wayland layer-shell configure events.
@@ -286,15 +388,16 @@
 +}
 --- a/src/fast/mod.rs
 +++ b/src/fast/mod.rs
-@@ -31,6 +31,7 @@
+@@ -31,6 +31,8 @@
  pub(crate) mod input_modality;
  pub(crate) mod interactive_text;
  pub(crate) mod interactivity;
++pub(crate) mod lawn_display_instance;
 +pub(crate) mod layer_surface_configure;
  pub(crate) mod layers;
  pub(crate) mod layout;
  pub(crate) mod layout_bounds;
-@@ -42,9 +43,11 @@
+@@ -42,9 +44,11 @@
  pub(crate) mod misc;
  pub(crate) mod number_shaping;
  pub(crate) mod observers;
@@ -306,7 +409,7 @@
  pub(crate) mod press;
  pub(crate) mod retained;
  pub(crate) mod rounded_clip;
-@@ -56,6 +59,8 @@
+@@ -56,6 +60,8 @@
  pub(crate) mod text_style;
  pub(crate) mod tracked_entities;
  pub(crate) mod truncation;
@@ -1505,10 +1608,12 @@
 +}
 --- a/src/gpui.rs
 +++ b/src/gpui.rs
-@@ -155,6 +155,30 @@
+@@ -155,6 +155,32 @@
  pub use path_builder::*;
  pub(crate) use path_winding::*;
  pub use platform::*;
++
++pub use fast::lawn_display_instance::LawnDisplayInstanceObservation;
 +
 +#[doc(hidden)]
 +pub use fast::layer_surface_configure::LayerSurfaceConfigureOwner;
@@ -1538,8 +1643,14 @@
  pub use scene::*;
 --- a/src/platform.rs
 +++ b/src/platform.rs
-@@ -389,6 +389,28 @@
+@@ -387,8 +387,34 @@
+     fn hide_other_apps(&self);
+     fn unhide_other_apps(&self);
  
++    /// Current advisory display labels on the active Wayland renderer, if supported.
++    fn lawn_display_instance_observation(&self) -> Option<crate::fast::lawn_display_instance::LawnDisplayInstanceObservation> {
++        None
++    }
      fn displays(&self) -> Vec<Rc<dyn PlatformDisplay>>;
      fn primary_display(&self) -> Option<Rc<dyn PlatformDisplay>>;
 +    fn wayland_connection_observation(
@@ -1567,7 +1678,7 @@
      /// Registers the callback invoked when displays may have been added or
      /// removed, or a display's properties may have changed. GPUI rereads
      /// [`Self::displays`] to find out what changed, so calls may be spurious.
-@@ -1332,6 +1354,35 @@
+@@ -1332,6 +1358,35 @@
      }
      fn on_appearance_changed(&self, callback: Box<dyn FnMut()>);
      fn on_button_layout_changed(&self, _callback: Box<dyn FnMut()>) {}
