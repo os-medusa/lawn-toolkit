@@ -58,7 +58,7 @@ callers. The separate `ShortcutConventionWatcher` reads
 a service owner announcement or its shortcutConventionChanged signal.
 
 ```sh
-cargo test --locked --no-default-features --features dbus-test-support \
+cargo test --no-default-features --features dbus-test-support \
     --test model_suite dbus_
-cargo check --locked --features dbus
+cargo check --features dbus
 ```

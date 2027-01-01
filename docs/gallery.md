@@ -5,9 +5,9 @@ real Lawn controls and the original color palette. On a Linux Wayland
 desktop:
 
 ```sh
-cargo run --locked --features gallery --example gallery
-cargo run --locked --features gallery --example gallery -- --dark
-cargo run --locked --features gallery --example gallery -- --blurred
+cargo run --features gallery --example gallery
+cargo run --features gallery --example gallery -- --dark
+cargo run --features gallery --example gallery -- --blurred
 ```
 
 The last command asks GPUI for its supported native blurred background
@@ -19,8 +19,8 @@ On a machine with a working native GPUI WGPU renderer, capture both themes
 without a desktop window via its test-support headless renderer:
 
 ```sh
-cargo run --locked --features gallery-capture --example gallery -- --scale 1.5 --capture lawn-gallery-light.png
-cargo run --locked --features gallery-capture --example gallery -- --scale 1.5 --dark --capture lawn-gallery-dark.png
+cargo run --features gallery-capture --example gallery -- --scale 1.5 --capture lawn-gallery-light.png
+cargo run --features gallery-capture --example gallery -- --scale 1.5 --dark --capture lawn-gallery-dark.png
 ```
 
 The initial Linux captures were rendered through WGPU on Vulkan/lavapipe,

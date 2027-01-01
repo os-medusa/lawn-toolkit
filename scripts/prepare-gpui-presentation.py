@@ -8,7 +8,6 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
-import tomllib
 import urllib.request
 
 # Runtime source: GPUI Fast v0.1.24 (b1e7ad51e41173c6a7919c71bf0c7179395629e1)
@@ -16,21 +15,25 @@ import urllib.request
 # Standalone real-Wayland CI examples are not distributed in the registry overlay.
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = "0.1.24"
-CRATES = ("gpui-fast", "gpui-fast-linux", "gpui-fast-wgpu")
+# Immutable crates.io checksums of the original 0.1.24 archives used by
+# these patches, independent of the application's resolved Cargo.lock.
+CRATE_CHECKSUMS = {
+    "gpui-fast": "f7124dfc2d1ac20f672de5723b8bbe9d13e25e7c099854c80f9e8f9a86324c69",
+    "gpui-fast-linux": "6cc51a31e5e6ced7a24010af692016d99c3748c5aaa00873e6f9179dd94e24ec",
+    "gpui-fast-wgpu": "7df1e27a9689cb0d26b5107473baacd1210dae6ef12913b98f5f253a683731e9",
+}
 
 
 def prepare(destination, archives):
     destination = destination.absolute()
     if destination.exists() or destination.is_symlink():
         raise ValueError(f"destination already exists: {destination}")
-    packages = tomllib.loads((ROOT / "Cargo.lock").read_text())["package"]
     destination.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=destination.parent) as tmp:
         staging = Path(tmp) / "patches"
         staging.mkdir()
         config = ["[patch.crates-io]"]
-        for name in CRATES:
-            [package] = [p for p in packages if p["name"] == name and p["version"] == VERSION]
+        for name, checksum in CRATE_CHECKSUMS.items():
             dirname = f"{name}-{VERSION}"
             archive = Path(tmp) / f"{dirname}.crate"
             if archives is not None:
@@ -40,7 +43,7 @@ def prepare(destination, archives):
                 with urllib.request.urlopen(url, timeout=60) as source, archive.open("wb") as out:
                     shutil.copyfileobj(source, out)
             with archive.open("rb") as stream:
-                if hashlib.file_digest(stream, "sha256").hexdigest() != package["checksum"]:
+                if hashlib.file_digest(stream, "sha256").hexdigest() != checksum:
                     raise ValueError(f"unexpected checksum: {name} {VERSION}")
             with tarfile.open(archive, "r:gz") as tar:
                 tar.extractall(staging, filter="data")

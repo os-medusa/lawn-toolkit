@@ -75,9 +75,9 @@ source switch to *dim* emoji together with text has no direct equivalent.
 An exact pixel match is not asserted.
 
 ```sh
-cargo test --locked --no-default-features --test model_suite font_file_test::
-cargo test --locked --features gpui-test-support --test gpui_suite gpui_text_layout_test::
-cargo test --locked --features gallery-capture --test gpui_linux_font_smoke -- --include-ignored
+cargo test --no-default-features --test model_suite font_file_test::
+cargo test --features gpui-test-support --test gpui_suite gpui_text_layout_test::
+cargo test --features gallery-capture --test gpui_linux_font_smoke -- --include-ignored
 ```
 
 The Fontconfig test uses an installed system font and checks both positive

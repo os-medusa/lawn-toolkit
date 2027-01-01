@@ -131,7 +131,7 @@ modules. No new driver, shaders or renderer are added.
 ## Validation
 
 ```sh
-cargo test --locked --features gpui-test-support,wayland-extensions \
+cargo test --features gpui-test-support,wayland-extensions \
   --test gpui_suite gpui_wayland_native_test::
 ```
 

@@ -16,8 +16,8 @@ and captures the pointer. Corner padding and bar policies follow
 pointer input. `set_corner_radius` requests GPUI's native overflow clipping,
 not Cutefish's Skia smooth-corner path. The clock and timer belong to GPUI.
 
-Tests: `cargo test --locked --no-default-features --test model_suite scroll_test::` for
-geometry, interaction rules and time samples; `cargo test --locked --features
+Tests: `cargo test --no-default-features --test model_suite scroll_test::` for
+geometry, interaction rules and time samples; `cargo test --features
 gpui-test-support --test gpui_suite gpui_scroll_test::` for interaction with a real GPUI
 test window.
 
@@ -63,8 +63,8 @@ or per-row hover suppression; `Scroller::defer_hover()` exposes the original
 condition, not a second GPUI hit tester. The framework signal API is not
 reproduced by this value-style widget.
 
-Run `cargo test --locked --no-default-features --test model_suite scroller_test::` for
-reference motion, and `cargo test --locked --features gpui-test-support --test
+Run `cargo test --no-default-features --test model_suite scroller_test::` for
+reference motion, and `cargo test --features gpui-test-support --test
 gpui_suite scroller_native_test::` for real viewport input.
 
 ## Reusable paged viewport
@@ -167,8 +167,8 @@ actual generated pointer event dispatch, not hardware/libinput or a live
 desktop session.
 
 ```sh
-cargo test --locked --no-default-features --test model_suite scroller_test::
-cargo test --locked --features gpui-test-support --test gpui_suite scroller_native_test:: -- --test-threads=1
+cargo test --no-default-features --test model_suite scroller_test::
+cargo test --features gpui-test-support --test gpui_suite scroller_native_test:: -- --test-threads=1
 # Run the unchanged protocol module and its embedded test in isolation,
 # after preparing the checksum-verified GPUI Linux crate above.
 backend="$PWD/deps/gpui-fast-linux"

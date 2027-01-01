@@ -71,6 +71,7 @@ The patched run uses a disposable checkout and an independently extracted
 crate; the patch was applied with zero fuzz and the resulting
 `src/elements/div.rs` SHA256 is
 `6a9f3a40b6e3ec937136ccd865af8d8c5f55f17aee7ac86dba2da21199ceb7aa`.
+From a lockless checkout, first run `cargo generate-lockfile`.
 Run the normal stock tests with
 `cargo test --locked --no-fail-fast --features gpui-test-support -- --test-threads=1`.
 For an isolated local proof, extract the checksum-verified crate outside

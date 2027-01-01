@@ -36,9 +36,9 @@ mapping for the old EGL/Skia rendering context.
 ## Validation
 
 ```sh
-cargo test --locked --no-default-features --features wayland-extensions --lib
-cargo test --locked --no-default-features --features wayland-extensions --test model_suite wayland_protocol_test::
-cargo check --locked --features gpui-fast,wayland-extensions
+cargo test --no-default-features --features wayland-extensions --lib
+cargo test --no-default-features --features wayland-extensions --test model_suite wayland_protocol_test::
+cargo check --features gpui-fast,wayland-extensions
 ```
 
 The tests check generated interface/request signatures, rounding, path encodings/limits, configure serial rollover/ack, menu state/index mapping, status-item state and rejection/ownership on non-Wayland hosts. They do not exercise a running compatible compositor, a session-granted shell socket, or visible glass. No compositor binding restrictions were bypassed.

@@ -97,6 +97,9 @@ Run the [Lawn Toolkit gallery](docs/gallery.md) on Linux or capture both themes 
 
 ## Tests
 
+Toolkit generates `Cargo.lock` locally. Package builds should retain the exact
+generated workspace lockfile and use `--locked` with the same dependency overrides.
+
 ```sh
 cargo test --no-default-features
 cargo test

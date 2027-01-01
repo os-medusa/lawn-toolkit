@@ -200,7 +200,7 @@ user-overlay cases. The host check uses a real shared-mime-info database
 and a temporary overlay compiled by `update-mime-database`; run it explicitly:
 
 ```sh
-cargo test --locked --no-default-features --test model_suite \
+cargo test --no-default-features --test model_suite \
   original_mime_fixtures_with_real_shared_mime_info -- --ignored --nocapture
 ```
 
