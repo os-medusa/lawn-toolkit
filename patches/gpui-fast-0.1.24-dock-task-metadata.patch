@@ -1,0 +1,53 @@
+--- a/src/fast/lawn_role_data.rs
++++ b/src/fast/lawn_role_data.rs
+@@ -43,12 +43,37 @@
+     /// The native app identifier is an untrusted display hint only.
+     pub app_id: String,
+ }
+-/// The current known subset. Even an empty vector never means "no tasks":
+-/// the foreign-toplevel-list has no complete-inventory barrier.
++/// The known subset, or an explicitly received and validated v3 roster.
++/// Only Complete proves an empty or nonempty inventory for this revision.
+ #[derive(Clone, Debug, Eq, PartialEq)]
+ pub enum LawnDockListState {
+     /// Each row has received its own done; closed handles are excluded.
+     Observed(Vec<LawnObservedToplevel>),
++    /// A complete server roster receipt from the exact native list and task
++    /// manager, invalidated on the next relevant handle or task notification.
++    Complete {
++        /// Native receipt; scoped to this manager, not a global revision.
++        revision: u64,
++        /// Actual current task metadata, with no native object identifiers.
++        rows: Vec<LawnDockTaskMetadata>,
++    },
++}
++/// One confirmed roster row. App identifiers are display hints except for
++/// an independently provided installed association; none grants actions.
++#[derive(Clone, Debug, Eq, PartialEq)]
++pub struct LawnDockTaskMetadata {
++    /// The current native title.
++    pub title: String,
++    /// Declared application ID; not an installed application identity.
++    pub app_id: String,
++    /// Current task state bits as supplied by the existing owner (0..7).
++    pub flags: u32,
++    /// Native session-local desk ID, zero when unknown.
++    pub desk: u32,
++    /// Native logical output name or empty when unknown.
++    pub output: String,
++    /// Present only when the server supplies a nonempty verified installed ID.
++    pub installed_app_id: Option<String>,
+ }
+ 
+ /// Metadata for one unplaced status surface. The ID is local only to its
+--- a/src/gpui.rs
++++ b/src/gpui.rs
+@@ -161,7 +161,7 @@
+     LawnPanelStatusWatch,LawnPanelStatusObservation,LawnPanelStatusState,LawnUnplacedStatus,PlatformLawnPanelStatusWatch,
+     LawnPanelMenuWatch,LawnPanelMenuObservation,LawnPanelMenuState,PlatformLawnPanelMenuWatch
+ };
+-pub use fast::lawn_role_data::{LawnPanelAppearanceWatch,LawnPanelAppearanceObservation,LawnPanelAppearanceState,LawnPanelPaint,PlatformLawnPanelAppearanceWatch,LawnDockListWatch,LawnDockListObservation,LawnDockListState,LawnObservedToplevel,PlatformLawnDockListWatch};
++pub use fast::lawn_role_data::{LawnPanelAppearanceWatch,LawnPanelAppearanceObservation,LawnPanelAppearanceState,LawnPanelPaint,PlatformLawnPanelAppearanceWatch,LawnDockListWatch,LawnDockListObservation,LawnDockListState,LawnDockTaskMetadata,LawnObservedToplevel,PlatformLawnDockListWatch};
+ pub use fast::lawn_geometry_publisher::{LawnGeometryObservation, LawnGeometryPublication, LawnGeometryState, LawnGeometryWatch, PlatformLawnGeometryWatch};
+ pub use fast::lawn_shell_host::{LawnShellHostObservation, LawnShellHostStatus};
+ #[cfg(all(any(target_os="linux", target_os="freebsd"),feature="wayland"))]

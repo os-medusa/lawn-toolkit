@@ -88,6 +88,12 @@ PANEL_METADATA_CHECKSUMS = {
 }
 
 
+DOCK_TASK_METADATA_CHECKSUMS = {
+    "gpui-fast": "b4a1e78b3cb8afe27641d2b36f26dc25aec5375b59bcd139136df8ef6c73c55f",
+    "gpui-fast-linux": "2542a055e2c37eca72f81b6af3043737a37ce9bc1aae5d3fcf4b7776354103a6",
+}
+
+
 def prepare(destination, archives):
     destination = destination.absolute()
     if destination.exists() or destination.is_symlink():
@@ -162,12 +168,14 @@ def prepare(destination, archives):
                     raise ValueError(f"unexpected scoped frame patch checksum: {name} {VERSION}")
                 subprocess.run(["patch", "--batch", "--forward", "--fuzz=0", "-p1"],
                                cwd=staging / dirname, input=local, check=True)
-            if name in PANEL_METADATA_CHECKSUMS:
-                local = (ROOT / "patches" / f"{dirname}-panel-metadata.patch").read_bytes()
-                if hashlib.sha256(local).hexdigest() != PANEL_METADATA_CHECKSUMS[name]:
-                    raise ValueError(f"unexpected panel metadata patch checksum: {name} {VERSION}")
-                subprocess.run(["patch", "--batch", "--forward", "--fuzz=0", "-p1"],
-                               cwd=staging / dirname, input=local, check=True)
+            for metadata, expected in (("panel-metadata", PANEL_METADATA_CHECKSUMS),
+                                       ("dock-task-metadata", DOCK_TASK_METADATA_CHECKSUMS)):
+                if name in expected:
+                    local = (ROOT / "patches" / f"{dirname}-{metadata}.patch").read_bytes()
+                    if hashlib.sha256(local).hexdigest() != expected[name]:
+                        raise ValueError(f"unexpected {metadata} patch checksum: {name} {VERSION}")
+                    subprocess.run(["patch", "--batch", "--forward", "--fuzz=0", "-p1"],
+                                   cwd=staging / dirname, input=local, check=True)
             path = json.dumps(str(destination / dirname), ensure_ascii=False)
             config.append(f"{name} = {{ path = {path} }}")
         (staging / "patch.toml").write_text("\n".join(config) + "\n")

@@ -1,0 +1,1191 @@
+--- /dev/null
++++ b/src/fast/lawn_shell_host/dock_factory.rs
+@@ -0,0 +1,94 @@
++//! The canonical v3 factory slot on the already inherited renderer.
++//! Binding does not create a list, manager, task or any operation capability.
++use super::{
++    passive::reads::Dock,
++    wire::lawn_shell_dock_task_factory_v1::{
++        self as factory, LawnShellDockTaskFactoryV1 as NativeFactory,
++    },
++};
++use crate::linux::WaylandClientStatePtr;
++use futures::channel::oneshot;
++use std::sync::{Arc, Mutex, Weak};
++use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, protocol::wl_registry};
++type Notify = Option<oneshot::Sender<()>>;
++
++#[derive(Default)]
++pub(super) struct Slot {
++    name: Option<u32>,
++    native: Option<NativeFactory>,
++    reader: Option<Weak<Mutex<Dock>>>,
++    retired: bool,
++}
++pub(super) fn interface() -> &'static str {
++    NativeFactory::interface().name
++}
++impl Slot {
++    pub(super) fn add(
++        &mut self,
++        registry: &wl_registry::WlRegistry,
++        qh: &QueueHandle<WaylandClientStatePtr>,
++        name: u32,
++        version: u32,
++    ) -> Notify {
++        if self.retired {
++            return None;
++        }
++        if self.name == Some(name) && version >= 3 {
++            return None;
++        }
++        if self.name.is_some() || version < 3 {
++            return self.retire();
++        }
++        self.name = Some(name);
++        self.native = Some(registry.bind(name, 3, qh, ()));
++        None
++    }
++    pub(super) fn removed(&self, name: u32) -> bool {
++        self.name == Some(name)
++    }
++    pub(super) fn claim(&mut self, reader: &Arc<Mutex<Dock>>) -> Option<NativeFactory> {
++        if self.retired {
++            return None;
++        }
++        let native = self.native.as_ref()?.clone();
++        if !native.is_alive()
++            || self
++                .reader
++                .as_ref()
++                .and_then(Weak::upgrade)
++                .is_some_and(|old| old.lock().ok().is_none_or(|old| old.has_task_manager()))
++        {
++            return None;
++        }
++        self.reader = Some(Arc::downgrade(reader));
++        Some(native)
++    }
++    pub(super) fn retire(&mut self) -> Notify {
++        self.retired = true;
++        let notify = self
++            .reader
++            .take()
++            .and_then(|reader| reader.upgrade())
++            .and_then(|reader| {
++                reader
++                    .lock()
++                    .ok()
++                    .and_then(|mut reader| reader.withdraw_tasks())
++            });
++        if let Some(native) = self.native.take().filter(|native| native.is_alive()) {
++            native.destroy();
++        }
++        notify
++    }
++}
++impl Dispatch<NativeFactory, ()> for WaylandClientStatePtr {
++    fn event(
++        _: &mut Self,
++        _: &NativeFactory,
++        _: factory::Event,
++        _: &(),
++        _: &Connection,
++        _: &QueueHandle<Self>,
++    ) {
++    }
++}
+--- /dev/null
++++ b/src/fast/lawn_shell_host/dock_task_facts.rs
+@@ -0,0 +1,90 @@
++//! Pure request-local roster receipt checks. This is not an inventory.
++#[derive(Clone, Copy, Debug)]
++pub(super) struct Receipt {
++    pub cookie: u32,
++    pub generation: u64,
++    pub header: Option<(u64, u32)>,
++}
++impl Receipt {
++    pub fn begin(
++        &mut self,
++        cookie: u32,
++        revision: u64,
++        count: u32,
++        previous: u64,
++        bound: usize,
++    ) -> bool {
++        if self.cookie != cookie
++            || self.header.is_some()
++            || revision == 0
++            || revision <= previous
++            || count as usize > bound
++        {
++            return false;
++        }
++        self.header = Some((revision, count));
++        true
++    }
++    pub fn finished(
++        &self,
++        cookie: u32,
++        revision: u64,
++        generation: u64,
++        rows: usize,
++        known: usize,
++    ) -> Finish {
++        if self.cookie != cookie || self.header.map(|h| h.0) != Some(revision) {
++            return Finish::Invalid;
++        }
++        if self.generation != generation {
++            return Finish::Stale;
++        }
++        if self.header.map(|h| h.1 as usize) != Some(rows) || rows != known {
++            return Finish::Invalid;
++        }
++        Finish::Current
++    }
++    pub fn failure(&self, cookie: u32, revision: u64) -> bool {
++        self.cookie == cookie && revision == 0 && self.header.is_none()
++    }
++}
++#[derive(Clone, Copy, PartialEq, Eq, Debug)]
++pub(super) enum Finish {
++    Invalid,
++    Stale,
++    Current,
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[test]
++    fn only_explicit_matching_complete_can_prove_empty_or_all_rows() {
++        let mut receipt = Receipt {
++            cookie: 1,
++            generation: 7,
++            header: None,
++        };
++        assert_eq!(receipt.finished(1, 3, 7, 0, 0), Finish::Invalid);
++        assert!(!receipt.begin(2, 3, 0, 2, 256));
++        assert!(!receipt.begin(1, 2, 0, 2, 256));
++        assert!(!receipt.begin(1, 3, 257, 2, 256));
++        assert!(receipt.begin(1, 3, 0, 2, 256));
++        assert!(!receipt.begin(1, 4, 0, 2, 256));
++        assert_eq!(receipt.finished(1, 3, 7, 0, 0), Finish::Current);
++        assert_eq!(receipt.finished(1, 3, 7, 0, 1), Finish::Invalid);
++        assert_eq!(receipt.finished(1, 3, 8, 0, 1), Finish::Stale);
++        assert!(!receipt.failure(1, 0));
++    }
++    #[test]
++    fn failures_have_no_positive_revision_or_partial_header() {
++        let receipt = Receipt {
++            cookie: 8,
++            generation: 3,
++            header: None,
++        };
++        assert!(receipt.failure(8, 0));
++        assert!(!receipt.failure(8, 1));
++        assert!(!receipt.failure(7, 0));
++    }
++}
+--- /dev/null
++++ b/src/fast/lawn_shell_host/dock_tasks.rs
+@@ -0,0 +1,462 @@
++//! Existing Dock list's optional v3 read-only task extensions. Never creates
++//! another list or treats a handle/task done as a complete inventory.
++#[path = "dock_task_facts.rs"]
++mod facts;
++use super::super::super::wire::{
++    lawn_shell_dock_task_factory_v1::LawnShellDockTaskFactoryV1 as Factory,
++    task::{lawn_toplevel_task_manager_v1 as manager, lawn_toplevel_task_v1 as task},
++};
++use super::{Dock, Entry, MAX_HANDLES, NativeHandle, NativeList, accepted, bounded};
++use crate::linux::WaylandClientStatePtr;
++use gpui::LawnDockTaskMetadata;
++use std::sync::{Mutex, Weak};
++use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, WEnum};
++
++type NativeManager = manager::LawnToplevelTaskManagerV1;
++type NativeTask = task::LawnToplevelTaskV1;
++type Data = Weak<Mutex<Dock>>;
++
++#[derive(Clone, PartialEq, Eq)]
++struct TaskState {
++    flags: u32,
++    desk: u32,
++    output: String,
++}
++struct Extension {
++    handle: NativeHandle,
++    native: Option<NativeTask>,
++    pending: Option<TaskState>,
++    current: Option<TaskState>,
++}
++struct Batch {
++    receipt: facts::Receipt,
++    rows: Vec<(NativeHandle, LawnDockTaskMetadata)>,
++}
++
++pub(super) struct TaskSet {
++    factory: wayland_client::Weak<Factory>,
++    manager: NativeManager,
++    available: bool,
++    extensions: Vec<Extension>,
++    generation: u64,
++    requested_generation: Option<u64>,
++    cookie: u32,
++    last_revision: u64,
++    request: Option<Batch>,
++    complete: Option<(u64, Vec<LawnDockTaskMetadata>)>,
++}
++impl TaskSet {
++    pub(super) fn new(manager: NativeManager, factory: &Factory) -> Self {
++        Self {
++            factory: factory.downgrade(),
++            manager,
++            available: false,
++            extensions: Vec::new(),
++            generation: 1,
++            requested_generation: None,
++            cookie: 0,
++            last_revision: 0,
++            request: None,
++            complete: None,
++        }
++    }
++    pub(super) fn complete(&self) -> Option<&(u64, Vec<LawnDockTaskMetadata>)> {
++        self.complete.as_ref()
++    }
++    pub(super) fn invalidate(&mut self) -> bool {
++        self.complete = None;
++        let Some(next) = self.generation.checked_add(1) else {
++            return false;
++        };
++        self.generation = next;
++        true
++    }
++    pub(super) fn healthy(&self) -> bool {
++        self.manager.is_alive()
++            && self.manager.version() == 3
++            && self
++                .factory
++                .upgrade()
++                .is_ok_and(|factory| factory.version() == 3)
++    }
++    pub(super) fn receipt_health(&self) -> impl Fn() -> bool + Send + Sync + 'static + use<> {
++        let manager = self.manager.downgrade();
++        let factory = self.factory.clone();
++        let objects: Vec<_> = self
++            .extensions
++            .iter()
++            .map(|ext| {
++                (
++                    ext.handle.downgrade(),
++                    ext.native.as_ref().map(Proxy::downgrade),
++                )
++            })
++            .collect();
++        move || {
++            manager.upgrade().is_ok()
++                && factory.upgrade().is_ok()
++                && objects.iter().all(|(handle, task)| {
++                    handle.upgrade().is_ok()
++                        && task.as_ref().is_some_and(|task| task.upgrade().is_ok())
++                })
++        }
++    }
++    fn destroy_extension(ext: Extension) {
++        if let Some(task) = ext.native.filter(|task| task.is_alive()) {
++            task.destroy();
++        }
++    }
++    pub(super) fn remove_handle(&mut self, handle: &NativeHandle) {
++        if let Some(i) = self.extensions.iter().position(|e| &e.handle == handle) {
++            Self::destroy_extension(self.extensions.remove(i));
++        }
++    }
++    pub(super) fn destroy(mut self) {
++        self.complete.take();
++        self.request.take();
++        for ext in self.extensions.drain(..) {
++            Self::destroy_extension(ext);
++        }
++        if self.manager.is_alive() {
++            self.manager.destroy();
++        }
++    }
++    fn ready(&self, entries: &[Entry]) -> bool {
++        self.available
++            && self.healthy()
++            && self.extensions.len() == entries.len()
++            && entries.iter().all(|entry| {
++                entry.identifier.is_some()
++                    && entry.complete.is_some()
++                    && entry.object.is_alive()
++                    && self.extensions.iter().any(|ext| {
++                        ext.handle == entry.object
++                            && ext.pending.is_none()
++                            && ext.current.is_some()
++                            && ext.native.as_ref().is_some_and(Proxy::is_alive)
++                    })
++            })
++    }
++    pub(super) fn drive(
++        &mut self,
++        entries: &[Entry],
++        list: &NativeList,
++        data: &Data,
++        qh: &QueueHandle<WaylandClientStatePtr>,
++    ) -> bool {
++        if !self.healthy() || !list.is_alive() {
++            return false;
++        }
++        if !self.available {
++            return true;
++        }
++        for entry in entries
++            .iter()
++            .filter(|e| e.complete.is_some() && e.identifier.is_some())
++        {
++            if !self.extensions.iter().any(|ext| ext.handle == entry.object) {
++                let task = self.manager.get_task(&entry.object, qh, data.clone());
++                if task.version() != 3 || !task.is_alive() {
++                    return false;
++                }
++                self.extensions.push(Extension {
++                    handle: entry.object.clone(),
++                    native: Some(task),
++                    pending: None,
++                    current: None,
++                });
++            }
++        }
++        if self.request.is_none()
++            && self.requested_generation != Some(self.generation)
++            && self.ready(entries)
++        {
++            let Some(cookie) = self.cookie.checked_add(1) else {
++                return false;
++            };
++            self.cookie = cookie;
++            self.requested_generation = Some(self.generation);
++            self.request = Some(Batch {
++                receipt: facts::Receipt {
++                    cookie,
++                    generation: self.generation,
++                    header: None,
++                },
++                rows: Vec::new(),
++            });
++            self.manager.snapshot_roster(list, cookie);
++        }
++        true
++    }
++    fn task_event(&mut self, proxy: &NativeTask, event: task::Event) -> bool {
++        let Some(i) = self
++            .extensions
++            .iter()
++            .position(|e| e.native.as_ref() == Some(proxy))
++        else {
++            // Retired exact child, no resurrection.
++            return true;
++        };
++        match event {
++            // The server's optional application metadata is deliberately not
++            // observed in this adapter. Never interpret it as permission.
++            task::Event::Application { .. } => return true,
++            task::Event::Result { .. } => return false, // no actions sent
++            _ => {}
++        }
++        if !self.invalidate() {
++            return false;
++        }
++        let ext = &mut self.extensions[i];
++        match event {
++            task::Event::State {
++                flags: WEnum::Value(flags),
++                desk,
++                output,
++            } if ext.pending.is_none() && flags.bits() & !255 == 0 && bounded(&output, 512) => {
++                ext.pending = Some(TaskState {
++                    flags: flags.bits(),
++                    desk,
++                    output,
++                });
++                true
++            }
++            task::Event::Done => {
++                let Some(state) = ext.pending.take() else {
++                    return false;
++                };
++                ext.current = Some(state);
++                true
++            }
++            task::Event::Closed => {
++                if let Some(task) = ext.native.take().filter(|task| task.is_alive()) {
++                    task.destroy();
++                }
++                ext.pending = None;
++                ext.current = None;
++                true
++            }
++            _ => false,
++        }
++    }
++    fn manager_event(&mut self, event: manager::Event, entries: &[Entry]) -> bool {
++        match event {
++            manager::Event::Available { available: 1 } => {
++                if !self.available {
++                    self.available = true;
++                    return self.invalidate();
++                }
++                true
++            }
++            manager::Event::Available { .. } => false,
++            manager::Event::RosterBegin {
++                cookie,
++                revision_hi,
++                revision_lo,
++                count,
++            } => self.request.as_mut().is_some_and(|batch| {
++                batch.receipt.begin(
++                    cookie,
++                    revision(revision_hi, revision_lo),
++                    count,
++                    self.last_revision,
++                    MAX_HANDLES,
++                )
++            }),
++            manager::Event::RosterRow {
++                cookie,
++                toplevel,
++                task,
++                identifier,
++                title,
++                app_id,
++                flags: WEnum::Value(flags),
++                desk,
++                output,
++                installed_app_id,
++            } => {
++                let Some(batch) = self.request.as_mut() else {
++                    return false;
++                };
++                let Some((_, count)) = batch.receipt.header else {
++                    return false;
++                };
++                if cookie != batch.receipt.cookie {
++                    return false;
++                }
++                if batch.receipt.generation != self.generation {
++                    return true;
++                }
++                if batch.rows.len() >= count as usize
++                    || batch.rows.iter().any(|(handle, _)| handle == &toplevel)
++                {
++                    return false;
++                }
++                let Some(entry) = entries.iter().find(|entry| entry.object == toplevel) else {
++                    return false;
++                };
++                let Some(ext) = self
++                    .extensions
++                    .iter()
++                    .find(|ext| ext.handle == toplevel && ext.native.as_ref() == Some(&task))
++                else {
++                    return false;
++                };
++                let valid_state = ext.pending.is_none()
++                    && ext.current.as_ref().is_some_and(|state| {
++                        state.flags == flags.bits() && state.desk == desk && state.output == output
++                    });
++                if !valid_state
++                    || !toplevel.is_alive()
++                    || !task.is_alive()
++                    || entry.identifier.as_ref() != Some(&identifier)
++                    || !entry
++                        .complete
++                        .as_ref()
++                        .is_some_and(|item| item.title == title && item.app_id == app_id)
++                    || !bounded(&installed_app_id, 512)
++                    || !fits_wire([&identifier, &title, &app_id, &output, &installed_app_id])
++                {
++                    return false;
++                }
++                batch.rows.push((
++                    toplevel,
++                    LawnDockTaskMetadata {
++                        title,
++                        app_id,
++                        flags: flags.bits(),
++                        desk,
++                        output,
++                        installed_app_id: (!installed_app_id.is_empty())
++                            .then_some(installed_app_id),
++                    },
++                ));
++                true
++            }
++            manager::Event::RosterDone {
++                cookie,
++                revision_hi,
++                revision_lo,
++                status: WEnum::Value(status),
++            } => {
++                let Some(batch) = self.request.take() else {
++                    return false;
++                };
++                let revision = revision(revision_hi, revision_lo);
++                match status {
++                    manager::RosterStatus::Complete => {
++                        match batch.receipt.finished(
++                            cookie,
++                            revision,
++                            self.generation,
++                            batch.rows.len(),
++                            entries.len(),
++                        ) {
++                            facts::Finish::Invalid => false,
++                            facts::Finish::Stale => {
++                                self.last_revision = revision;
++                                true
++                            }
++                            facts::Finish::Current if self.ready(entries) => {
++                                self.last_revision = revision;
++                                self.complete = Some((
++                                    revision,
++                                    batch.rows.into_iter().map(|(_, row)| row).collect(),
++                                ));
++                                true
++                            }
++                            _ => false,
++                        }
++                    }
++                    manager::RosterStatus::Incomplete => batch.receipt.failure(cookie, revision),
++                    manager::RosterStatus::Retired => false,
++                }
++            }
++            _ => false,
++        }
++    }
++}
++
++fn revision(hi: u32, lo: u32) -> u64 {
++    (u64::from(hi) << 32) | u64::from(lo)
++}
++fn fits_wire(fields: [&str; 5]) -> bool {
++    48 + fields.iter().map(|s| (s.len() + 4) & !3).sum::<usize>() <= 4096
++}
++
++impl Dispatch<NativeManager, Data> for WaylandClientStatePtr {
++    fn event(
++        _: &mut Self,
++        proxy: &NativeManager,
++        event: manager::Event,
++        data: &Data,
++        _: &Connection,
++        qh: &QueueHandle<Self>,
++    ) {
++        let Some(owner) = data.upgrade() else {
++            return;
++        };
++        let Ok(mut dock) = owner.lock() else {
++            return;
++        };
++        let notify = if !accepted(&dock.role) || dock.stopped {
++            dock.stop()
++        } else {
++            let dock = &mut *dock;
++            let Some(tasks) = dock.tasks.as_mut().filter(|tasks| &tasks.manager == proxy) else {
++                return;
++            };
++            if tasks.manager_event(event, &dock.handles) {
++                dock.drive_tasks(data, qh);
++                dock.publish()
++            } else {
++                dock.withdraw_tasks()
++            }
++        };
++        drop(dock);
++        drop(notify);
++    }
++}
++impl Dispatch<NativeTask, Data> for WaylandClientStatePtr {
++    fn event(
++        _: &mut Self,
++        proxy: &NativeTask,
++        event: task::Event,
++        data: &Data,
++        _: &Connection,
++        qh: &QueueHandle<Self>,
++    ) {
++        let Some(owner) = data.upgrade() else {
++            return;
++        };
++        let Ok(mut dock) = owner.lock() else {
++            return;
++        };
++        let relevant = dock.tasks.as_ref().is_some_and(|tasks| {
++            tasks
++                .extensions
++                .iter()
++                .any(|ext| ext.native.as_ref() == Some(proxy))
++        }) && !matches!(event, task::Event::Application { .. });
++        let old = if relevant {
++            dock.revoke_receipt()
++        } else {
++            None
++        };
++        let notify = if !accepted(&dock.role) || dock.stopped {
++            dock.stop()
++        } else {
++            let Some(tasks) = dock.tasks.as_mut() else {
++                return;
++            };
++            if tasks.task_event(proxy, event) {
++                dock.drive_tasks(data, qh);
++                dock.publish()
++            } else {
++                dock.withdraw_tasks()
++            }
++        };
++        drop(dock);
++        drop((old, notify));
++    }
++}
+--- a/src/fast/lawn_shell_host/mod.rs
++++ b/src/fast/lawn_shell_host/mod.rs
+@@ -3,10 +3,11 @@
+ //! authentication or role grant. Typed passive window preparation lives in
+ //! its own module; manager observation alone sends no role or child request.
+ 
++mod dock_factory;
++pub(crate) mod geometry;
++mod geometry_wire;
++pub(crate) mod passive;
+ mod wire;
+-mod geometry_wire;
+-pub(crate) mod geometry;
+-pub(crate) mod passive;
+ 
+ use crate::linux::{DisplayConnection, WaylandClientStatePtr};
+ use futures::channel::oneshot;
+@@ -14,7 +15,11 @@
+     LawnShellHostObservation, LawnShellHostStatus, WaylandConnectionObservation,
+     WaylandConnectionRoute, WaylandLifetimeOwner,
+ };
+-use std::{cell::RefCell, rc::Rc};
++use std::{
++    cell::RefCell,
++    rc::Rc,
++    sync::{Arc, Mutex},
++};
+ use wayland_client::{
+     Connection, Dispatch, Proxy, QueueHandle, globals::GlobalList, protocol::wl_registry,
+ };
+@@ -28,6 +33,7 @@
+     status: LawnShellHostStatus,
+     manager: Option<(u32, LawnShellRoleManagerV1)>,
+     geometry: geometry::Slot,
++    dock_factory: Arc<Mutex<dock_factory::Slot>>,
+ }
+ 
+ impl Observer {
+@@ -46,10 +52,23 @@
+             status: LawnShellHostStatus::Awaiting,
+             manager: None,
+             geometry: Default::default(),
++            dock_factory: Default::default(),
+         };
+         globals.contents().with_list(|list| {
+             for global in list.iter().filter(|g| g.interface == geometry::interface()) {
+-                drop(state.geometry.add(globals.registry(), global.name, global.version));
++                drop(
++                    state
++                        .geometry
++                        .add(globals.registry(), global.name, global.version),
++                );
++            }
++            for global in list
++                .iter()
++                .filter(|g| g.interface == dock_factory::interface())
++            {
++                if let Ok(mut slot) = state.dock_factory.lock() {
++                    drop(slot.add(globals.registry(), qh, global.name, global.version));
++                }
+             }
+             let mut candidates = list
+                 .iter()
+@@ -78,7 +97,7 @@
+         {
+             state.retire()
+         } else {
+-            None
++            Vec::new()
+         };
+         // A retained observation must also withdraw if the locally known
+         // native proxy dies before its retirement event is dispatched.
+@@ -107,8 +126,17 @@
+         std::mem::take(&mut self.revision).retire()
+     }
+ 
+-    fn retire(&mut self) -> Option<oneshot::Sender<()>> {
+-        let notify = self.transition(LawnShellHostStatus::Retired);
++    fn retire(&mut self) -> Vec<oneshot::Sender<()>> {
++        let mut notify: Vec<_> = self
++            .transition(LawnShellHostStatus::Retired)
++            .into_iter()
++            .collect();
++        notify.extend(
++            self.dock_factory
++                .lock()
++                .ok()
++                .and_then(|mut slot| slot.retire()),
++        );
+         if let Some((_, manager)) = self.manager.take() {
+             manager.destroy();
+         }
+@@ -121,15 +149,15 @@
+         qh: &QueueHandle<WaylandClientStatePtr>,
+         name: u32,
+         version: u32,
+-    ) -> Option<oneshot::Sender<()>> {
++    ) -> Vec<oneshot::Sender<()>> {
+         if self.status == LawnShellHostStatus::Retired {
+-            return None;
++            return Vec::new();
+         }
+         if let Some((bound_name, _)) = &self.manager {
+             // An already processed global can be observed again, but a
+             // distinct manager name makes this connection's scope terminal.
+             return if *bound_name == name && version >= 1 {
+-                None
++                Vec::new()
+             } else {
+                 self.retire()
+             };
+@@ -139,7 +167,7 @@
+         }
+         self.manager = Some((name, registry.bind(name, 1, qh, name)));
+         // A bind is only Awaiting, never positive evidence.
+-        None
++        Vec::new()
+     }
+ }
+ 
+@@ -150,7 +178,7 @@
+     qh: &QueueHandle<WaylandClientStatePtr>,
+ ) -> bool {
+     let relevant_add = matches!(event, wl_registry::Event::Global { interface, .. }
+-        if interface == LawnShellRoleManagerV1::interface().name || interface == geometry::interface());
++        if interface == LawnShellRoleManagerV1::interface().name || interface == geometry::interface() || interface == dock_factory::interface());
+     if !relevant_add && !matches!(event, wl_registry::Event::GlobalRemove { .. }) {
+         return false;
+     }
+@@ -161,11 +189,39 @@
+         return false;
+     };
+     let mut state = observer.0.borrow_mut();
++    let factory_removed = matches!(event, wl_registry::Event::GlobalRemove { name }
++        if state.dock_factory.lock().is_ok_and(|slot| slot.removed(*name)));
+     let notify = match event {
+-        wl_registry::Event::Global { name, version, interface } if interface == geometry::interface() => {
+-            state.geometry.add(registry, *name, *version)
+-        }
+-        wl_registry::Event::GlobalRemove { name } if state.geometry.removed(*name) => state.geometry.retire(),
++        wl_registry::Event::Global {
++            name,
++            version,
++            interface,
++        } if interface == geometry::interface() => state
++            .geometry
++            .add(registry, *name, *version)
++            .into_iter()
++            .collect(),
++        wl_registry::Event::GlobalRemove { name } if state.geometry.removed(*name) => {
++            state.geometry.retire().into_iter().collect()
++        }
++        wl_registry::Event::Global {
++            name,
++            version,
++            interface,
++        } if interface == dock_factory::interface() => state
++            .dock_factory
++            .lock()
++            .ok()
++            .and_then(|mut slot| slot.add(registry, qh, *name, *version))
++            .into_iter()
++            .collect(),
++        wl_registry::Event::GlobalRemove { .. } if factory_removed => state
++            .dock_factory
++            .lock()
++            .ok()
++            .and_then(|mut slot| slot.retire())
++            .into_iter()
++            .collect(),
+         wl_registry::Event::Global { name, version, .. } => {
+             state.add(registry, qh, *name, *version)
+         }
+@@ -208,8 +264,14 @@
+             return;
+         }
+         let notify = match event {
+-            Event::HostCurrent => state.transition(LawnShellHostStatus::Current),
+-            Event::HostInactive => state.transition(LawnShellHostStatus::Inactive),
++            Event::HostCurrent => state
++                .transition(LawnShellHostStatus::Current)
++                .into_iter()
++                .collect(),
++            Event::HostInactive => state
++                .transition(LawnShellHostStatus::Inactive)
++                .into_iter()
++                .collect(),
+             Event::Retired => state.retire(),
+         };
+         // Never run observer wakeups under the native state borrow.
+@@ -227,6 +289,8 @@
+ 
+ /// Retire an actual manager alongside the existing native connection
+ /// lifetime. Wake the reader only after the caller releases native borrows.
+-pub(crate) fn retire(observer: Option<&Observer>) -> Option<oneshot::Sender<()>> {
+-    observer?.0.borrow_mut().retire()
+-}
++pub(crate) fn retire(observer: Option<&Observer>) -> Vec<oneshot::Sender<()>> {
++    observer
++        .map(|observer| observer.0.borrow_mut().retire())
++        .unwrap_or_default()
++}
+--- a/src/fast/lawn_shell_host/passive.rs
++++ b/src/fast/lawn_shell_host/passive.rs
+@@ -25,7 +25,7 @@
+ #[path = "panel_sources.rs"]
+ mod panel;
+ #[path = "passive_reads.rs"]
+-mod reads;
++pub(super) mod reads;
+ type Notify = Option<oneshot::Sender<()>>;
+ 
+ struct Evidence {
+@@ -134,6 +134,7 @@
+ // Only the native window owns this state. Wayland object userdata contains
+ // a weak reference so a queued event cannot keep that window's role alive.
+ pub(crate) struct Role {
++    dock_factory: Weak<Mutex<super::dock_factory::Slot>>,
+     state: Arc<Mutex<State>>,
+     surface: Option<WaylandSurfaceObservation>,
+ }
+@@ -210,6 +211,7 @@
+     );
+     state.lock().unwrap().proxy = Some(child);
+     Ok(Role {
++        dock_factory: Arc::downgrade(&observer.0.borrow().dock_factory),
+         state,
+         surface: None,
+     })
+--- a/src/fast/lawn_shell_host/passive_reads.rs
++++ b/src/fast/lawn_shell_host/passive_reads.rs
+@@ -2,6 +2,8 @@
+ //! sorting/grouping by app ID, interaction or general protocol binder.
+ #[path = "passive_facts.rs"]
+ mod facts;
++#[path = "dock_tasks.rs"]
++mod tasks;
+ use super::super::wire::panel_appearance::cutefish_panel_appearance_v1 as paint;
+ use super::{Child, Notify, Role};
+ use crate::linux::WaylandClientStatePtr;
+@@ -172,27 +174,80 @@
+ #[derive(Default)]
+ struct HandleData(OnceLock<Weak<Mutex<Dock>>>);
+ struct Entry {
++    identifier: Option<String>,
+     object: NativeHandle,
+     fields: Fields,
+     complete: Option<LawnObservedToplevel>,
+ }
+-pub(super) struct Dock {
++pub(in crate::fast::lawn_shell_host) struct Dock {
+     role: RoleReceipt,
+     revision: WaylandLifetimeOwner,
+     list: Option<wayland_client::Weak<NativeList>>,
+     stopped: bool,
+     handles: Vec<Entry>,
++    tasks: Option<tasks::TaskSet>,
+     value: Arc<LawnDockListState>,
+ }
+ impl Dock {
++    pub(in crate::fast::lawn_shell_host) fn has_task_manager(&self) -> bool {
++        self.tasks.is_some()
++    }
++    // A retained Complete observation must become stale before the first
++    // relevant mutation; deliver its notifier only after the caller unlocks.
++    fn revoke_receipt(&mut self) -> Notify {
++        if matches!(self.value.as_ref(), LawnDockListState::Complete { .. }) {
++            self.revision.retire()
++        } else {
++            None
++        }
++    }
++    pub(in crate::fast::lawn_shell_host) fn withdraw_tasks(&mut self) -> Notify {
++        let notify = self.revoke_receipt();
++        if let Some(tasks) = self.tasks.take() {
++            tasks.destroy();
++        }
++        // publish replaces the very same retired owner; there can be no
++        // second waiter for it while this state is locked.
++        let published = self.publish();
++        notify.or(published)
++    }
++    fn invalidate_tasks(&mut self) -> Notify {
++        let notify = self.revoke_receipt();
++        if self.tasks.as_mut().is_some_and(|tasks| !tasks.invalidate()) {
++            if let Some(tasks) = self.tasks.take() {
++                tasks.destroy();
++            }
++        }
++        notify
++    }
++    fn drive_tasks(&mut self, data: &Weak<Mutex<Dock>>, qh: &QueueHandle<WaylandClientStatePtr>) {
++        let Some(tasks) = self.tasks.as_mut() else {
++            return;
++        };
++        let active = accepted(&self.role)
++            && self
++                .list
++                .as_ref()
++                .and_then(|list| list.upgrade().ok())
++                .is_some_and(|list| tasks.drive(&self.handles, &list, data, qh));
++        if !active {
++            if let Some(tasks) = self.tasks.take() {
++                tasks.destroy();
++            }
++        }
++    }
+     fn stop(&mut self) -> Notify {
+         if self.stopped {
+             return None;
+         }
+         self.stopped = true;
+         let n = self.revision.retire();
++        if let Some(tasks) = self.tasks.take() {
++            tasks.destroy();
++        }
+         for e in &mut self.handles {
+             e.fields = Fields::default();
++            e.identifier = None;
+             e.complete = None;
+         }
+         self.value = Arc::new(LawnDockListState::Observed(Vec::new()));
+@@ -203,6 +258,9 @@
+     }
+     fn finish(&mut self) {
+         self.stopped = true;
++        if let Some(tasks) = self.tasks.take() {
++            tasks.destroy();
++        }
+         for item in self.handles.drain(..) {
+             if item.object.is_alive() {
+                 item.object.destroy();
+@@ -214,12 +272,18 @@
+         self.value = Arc::new(LawnDockListState::Observed(Vec::new()));
+     }
+     fn publish(&mut self) -> Notify {
+-        let rows = self
+-            .handles
+-            .iter()
+-            .filter_map(|e| e.complete.clone())
+-            .collect();
+-        let next = LawnDockListState::Observed(rows);
++        let next = match self.tasks.as_ref().and_then(tasks::TaskSet::complete) {
++            Some((revision, rows)) => LawnDockListState::Complete {
++                revision: *revision,
++                rows: rows.clone(),
++            },
++            None => LawnDockListState::Observed(
++                self.handles
++                    .iter()
++                    .filter_map(|e| e.complete.clone())
++                    .collect(),
++            ),
++        };
+         if self.value.as_ref() == &next {
+             return None;
+         }
+@@ -241,9 +305,15 @@
+             return None;
+         }
+         let l = s.list.as_ref()?.clone();
++        let roster_health = match s.value.as_ref() {
++            LawnDockListState::Complete { .. } => Some(s.tasks.as_ref()?.receipt_health()),
++            LawnDockListState::Observed(_) => None,
++        };
+         Some(
+             s.revision
+-                .lawn_dock_list_observation(&s.role, s.value.clone(), move || l.upgrade().is_ok()),
++                .lawn_dock_list_observation(&s.role, s.value.clone(), move || {
++                    l.upgrade().is_ok() && roster_health.as_ref().is_none_or(|health| health())
++                }),
+         )
+     }
+ }
+@@ -271,12 +341,25 @@
+             list: None,
+             stopped: false,
+             handles: Vec::new(),
++            tasks: None,
+             value: Arc::new(LawnDockListState::Observed(Vec::new())),
+         }));
+         // Object userdata keeps only cleanup state after the last watcher.
+         // Its link back to the list is weak: no owner cycle on disconnect.
+         let list = native.get_toplevel_list(qh, state.clone());
+         state.lock().ok()?.list = Some(list.downgrade());
++        // A v3 factory on this very renderer is optional. Attach only to
++        // this exact already-created list/role; never bind the legacy task
++        // global or another native list when it is missing or retired.
++        if let Some(slot) = self.dock_factory.upgrade()
++            && let Ok(mut slot) = slot.lock()
++            && let Some(factory) = slot.claim(&state)
++            && factory.backend().upgrade() == native.backend().upgrade()
++            && factory.version() == 3
++        {
++            let manager = factory.get_task_manager(native, qh, Arc::downgrade(&state));
++            state.lock().ok()?.tasks = Some(tasks::TaskSet::new(manager, &factory));
++        }
+         parent.reader = Some(Reader::Dock(Arc::downgrade(&state)));
+         Some(Box::new(DockWatch(state)))
+     }
+@@ -289,7 +372,7 @@
+         event: list::Event,
+         s: &Arc<Mutex<Dock>>,
+         _: &Connection,
+-        _: &QueueHandle<Self>,
++        qh: &QueueHandle<Self>,
+     ) {
+         let Ok(mut st) = s.lock() else {
+             return;
+@@ -317,12 +400,16 @@
+                     toplevel.destroy();
+                     st.stop()
+                 } else {
++                    let old = st.invalidate_tasks();
+                     st.handles.push(Entry {
++                        identifier: None,
+                         object: toplevel,
+                         fields: Fields::default(),
+                         complete: None,
+                     });
+-                    None
++                    st.drive_tasks(&Arc::downgrade(s), qh);
++                    let published = st.publish();
++                    old.or(published)
+                 }
+             }
+             _ => st.stop(),
+@@ -338,7 +425,7 @@
+         event: handle::Event,
+         data: &HandleData,
+         _: &Connection,
+-        _: &QueueHandle<Self>,
++        qh: &QueueHandle<Self>,
+     ) {
+         let Some(st) = data.0.get().and_then(|s| s.upgrade()) else {
+             return;
+@@ -350,17 +437,22 @@
+             return;
+         };
+         if matches!(event, handle::Event::Closed) {
++            let old = s.invalidate_tasks();
++            if let Some(tasks) = s.tasks.as_mut() {
++                tasks.remove_handle(proxy);
++            }
+             let e = s.handles.remove(i);
+             if e.object.is_alive() {
+                 e.object.destroy();
+             }
+             let n = if !s.stopped && accepted(&s.role) {
++                s.drive_tasks(&Arc::downgrade(&st), qh);
+                 s.publish()
+             } else {
+                 s.stop()
+             };
+             drop(s);
+-            drop(n);
++            drop((old, n));
+             return;
+         }
+         if s.stopped {
+@@ -369,23 +461,28 @@
+         let n = if !accepted(&s.role) {
+             s.stop()
+         } else {
++            let old = s.invalidate_tasks();
+             let e = &mut s.handles[i];
+-            match event {
++            let valid = match event {
+                 handle::Event::Identifier { identifier }
+                     if !e.fields.identified
+                         && !identifier.is_empty()
+                         && bounded(&identifier, 512) =>
+                 {
++                    e.complete = None;
+                     e.fields.identified = true;
+-                    None
++                    e.identifier = Some(identifier);
++                    true
+                 }
+                 handle::Event::Title { title } => {
++                    e.complete = None;
+                     e.fields.title = bounded(&title, 1024).then_some(title);
+-                    None
++                    true
+                 }
+                 handle::Event::AppId { app_id } => {
++                    e.complete = None;
+                     e.fields.app_id = bounded(&app_id, 512).then_some(app_id);
+-                    None
++                    true
+                 }
+                 handle::Event::Done => {
+                     e.complete = e
+@@ -395,10 +492,17 @@
+                             title: title.to_owned(),
+                             app_id: app_id.to_owned(),
+                         });
+-                    s.publish()
++                    true
+                 }
+-                _ => s.stop(),
+-            }
++                _ => false,
++            };
++            let published = if valid {
++                s.drive_tasks(&Arc::downgrade(&st), qh);
++                s.publish()
++            } else {
++                s.stop()
++            };
++            old.or(published)
+         };
+         drop(s);
+         drop(n);
+--- a/src/fast/lawn_shell_host/wire.rs
++++ b/src/fast/lawn_shell_host/wire.rs
+@@ -68,7 +68,7 @@
+     wayland_scanner::generate_client_code!("src/fast/lawn_shell_host/lawn-dock-preview-v1.xml");
+ }
+ 
+-mod task {
++pub(super) mod task {
+     use wayland_client::{self, protocol::wl_surface};
+     use wayland_protocols::ext::foreign_toplevel_list::v1::client::{
+         ext_foreign_toplevel_handle_v1, ext_foreign_toplevel_list_v1,
+--- a/src/fast/wayland_outputs/mod.rs
++++ b/src/fast/wayland_outputs/mod.rs
+@@ -184,7 +184,7 @@
+     Inventory<ObjectId>,
+     Slot,
+     Option<oneshot::Sender<()>>,
+-    Option<oneshot::Sender<()>>,
++    Vec<oneshot::Sender<()>>,
+ );
+ 
+ fn take_retired(connection: &WaylandConnection) -> Option<RetiredConnection> {
