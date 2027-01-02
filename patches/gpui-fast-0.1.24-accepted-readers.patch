@@ -1,0 +1,397 @@
+--- a/src/fast/lawn_passive_role.rs
++++ b/src/fast/lawn_passive_role.rs
+@@ -55,11 +55,13 @@
+     pub fn revision(&self) -> &WaylandOutputRevision {
+         &self.revision
+     }
+-    fn current(&self) -> bool {
++    fn bound(&self) -> bool {
+         self.host.status() == Some(LawnShellHostStatus::Current)
+             && self.host.connection().route() == Some(WaylandConnectionRoute::InheritedSocket)
+             && self.output.is_live()
+-            && self.revision.is_current()
++    }
++    fn current(&self) -> bool {
++        self.bound() && self.revision.is_current()
+     }
+ }
+ 
+@@ -93,7 +95,9 @@
+     /// Only current revisions expose a status.
+     pub fn status(&self) -> Option<LawnPassiveRoleStatus> {
+         (self.life.is_current()
+-            && self.request.current()
++            && self.request.bound()
++            && (self.status == LawnPassiveRoleStatus::Accepted
++                || self.request.revision.is_current())
+             && self.surface.is_current()
+             && self.surface.connection() == self.host().connection()
+             && (self.healthy)())
+@@ -108,15 +112,32 @@
+                 return;
+             }
+             use futures::FutureExt as _;
++            let output = async {
++                if this.status == LawnPassiveRoleStatus::Accepted {
++                    this.request.output().retired().await;
++                } else {
++                    this.request.revision().invalidated().await;
++                }
++            };
+             futures::select_biased! {
+                 _ = this.life.invalidated().fuse() => {},
+                 _ = this.host().invalidated().fuse() => {},
+                 _ = this.surface.retired().fuse() => {},
+-                _ = this.request.revision().invalidated().fuse() => {},
++                _ = output.fuse() => {},
+             }
+         }
+     }
+ }
++impl PartialEq for LawnPassiveRoleObservation {
++    fn eq(&self, other: &Self) -> bool {
++        self.life == other.life
++            && self.kind() == other.kind()
++            && self.surface == other.surface
++            && self.host() == other.host()
++            && self.output() == other.output()
++    }
++}
++impl Eq for LawnPassiveRoleObservation {}
+ impl fmt::Debug for LawnPassiveRoleObservation {
+     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+         f.debug_struct("LawnPassiveRoleObservation")
+@@ -317,6 +338,44 @@
+     use crate::{WaylandOutputOwner, WaylandOutputRevisionOwner};
+ 
+     #[test]
++    fn accepted_binding_outlives_unrelated_inventory_but_not_its_real_output() {
++        use futures::FutureExt as _;
++        let renderer = WaylandLifetimeOwner::default();
++        let conn =
++            renderer.connection_with_route(|| true, Some(WaylandConnectionRoute::InheritedSocket));
++        let manager = WaylandLifetimeOwner::default();
++        let root = WaylandLifetimeOwner::default();
++        let life = WaylandLifetimeOwner::default();
++        let output = WaylandOutputOwner::new();
++        let revision = WaylandOutputRevisionOwner::new();
++        let req = LawnScopedRoleRequest {
++            kind: LawnPassiveRoleKind::Panel,
++            host: manager.lawn_shell_host(&conn, LawnShellHostStatus::Current, || true),
++            output: output.token(),
++            revision: revision.revision(),
++        };
++        let pending = life.lawn_passive_role(
++            &req,
++            &root.surface(&conn),
++            LawnPassiveRoleStatus::Pending,
++            || true,
++        );
++        let accepted = life.lawn_passive_role(
++            &req,
++            &root.surface(&conn),
++            LawnPassiveRoleStatus::Accepted,
++            || true,
++        );
++        drop(revision);
++        assert_eq!(pending.status(), None);
++        assert_eq!(accepted.status(), Some(LawnPassiveRoleStatus::Accepted));
++        assert!(accepted.invalidated().now_or_never().is_none());
++        drop(output);
++        assert!(accepted.invalidated().now_or_never().is_some());
++        assert_eq!(accepted.status(), None);
++    }
++
++    #[test]
+     fn acceptance_expires_with_original_manager_and_never_revives() {
+         let renderer = WaylandLifetimeOwner::default();
+         let r =
+--- /dev/null
++++ b/src/fast/lawn_role_data.rs
+@@ -0,0 +1,159 @@
++//! Two read-only service children of accepted Lawn roles, never native
++//! object IDs, operation tokens, app associations or a new Wayland connection.
++use super::wayland_lifecycle::Lifetime;
++use crate::{
++    LawnPassiveRoleKind, LawnPassiveRoleObservation as Role, LawnPassiveRoleStatus,
++    WaylandLifetimeOwner, Window,
++};
++use std::{future::Future, sync::Arc};
++
++/// One complete scoped Panel replacement on the original native output.
++/// An empty replacement is distinct from a protocol that never published.
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub enum LawnPanelAppearanceState {
++    /// No complete state/done batch on this child yet.
++    Pending,
++    /// Monotonic only within this child. None clears the preceding paint.
++    Snapshot {
++        /// Current child revision.
++        revision: u64,
++        /// At most the scoped role's own output.
++        row: Option<LawnPanelPaint>,
++    },
++}
++/// Validated straight ARGB8888; flags follow the scoped appearance protocol.
++#[derive(Clone, Debug, Eq, PartialEq)]
++pub struct LawnPanelPaint {
++    /// Correlation with the owner's G2 row, never the native output identity.
++    pub output: String,
++    /// Bits 0 through 5: light contents, maximized, fullscreen, blur,
++    /// wallpaper-valid and gradient. No permission or input bit.
++    pub flags: u32,
++    /// Straight ARGB8888 fill.
++    pub fill_argb: u32,
++    /// Straight ARGB8888 gradient top; meaningful only with flag bit 5.
++    pub gradient_argb: u32,
++}
++/// Text actually completed by one original foreign-toplevel handle.
++/// No handle, task ID, action capability or executable identity is exposed.
++#[derive(Clone, Debug, Eq, PartialEq)]
++pub struct LawnObservedToplevel {
++    /// The native title of this handle or an empty title.
++    pub title: String,
++    /// The native app identifier is an untrusted display hint only.
++    pub app_id: String,
++}
++/// The current known subset. Even an empty vector never means "no tasks":
++/// the foreign-toplevel-list has no complete-inventory barrier.
++#[derive(Clone, Debug, Eq, PartialEq)]
++pub enum LawnDockListState {
++    /// Each row has received its own done; closed handles are excluded.
++    Observed(Vec<LawnObservedToplevel>),
++}
++
++macro_rules! child {
++    ($watch:ident,$ob:ident,$platform:ident,$value:ty,$ctor:ident,$open:ident,$kind:ident) => {
++        /// A single revision of the original accepted role's read-only child.
++        #[derive(Clone)]
++        pub struct $ob {
++            revision: Lifetime,
++            role: Role,
++            value: Arc<$value>,
++            healthy: Arc<dyn Fn() -> bool + Send + Sync>,
++        }
++        impl $ob {
++            /// The original server-accepted native role revision.
++            pub fn role(&self) -> &Role {
++                &self.role
++            }
++            /// Only valid while service, role, original root, host and output are all current.
++            pub fn value(&self) -> Option<&$value> {
++                (self.revision.is_current()
++                    && self.role.status() == Some(LawnPassiveRoleStatus::Accepted)
++                    && (self.healthy)())
++                .then_some(self.value.as_ref())
++            }
++            /// Wait for the current revision or its original role only.
++            pub fn invalidated(&self) -> impl Future<Output = ()> + use<> {
++                let this = self.clone();
++                async move {
++                    if this.value().is_none() {
++                        return;
++                    }
++                    let child = this.revision.invalidated();
++                    let role = this.role.invalidated();
++                    futures::pin_mut!(child, role);
++                    let _ = futures::future::select(child, role).await;
++                }
++            }
++        }
++        impl WaylandLifetimeOwner {
++            /// Native transport seam, not role admission.
++            #[doc(hidden)]
++            pub fn $ctor(
++                &self,
++                role: &Role,
++                value: Arc<$value>,
++                healthy: impl Fn() -> bool + Send + Sync + 'static,
++            ) -> $ob {
++                $ob {
++                    revision: self.lifetime(),
++                    role: role.clone(),
++                    value,
++                    healthy: Arc::new(healthy),
++                }
++            }
++        }
++        /// Private backend of one typed passive reader.
++        #[doc(hidden)]
++        pub trait $platform {
++            /// Current data from this child only.
++            fn observation(&self) -> Option<$ob>;
++        }
++        /// Owns a single native child on the original accepted root.
++        pub struct $watch {
++            role: Role,
++            native: Box<dyn $platform>,
++        }
++        impl $watch {
++            /// Never binds a replacement window, role or protocol object.
++            pub fn observation(&self) -> Option<$ob> {
++                let out = self.native.observation()?;
++                (out.role() == &self.role && out.value().is_some()).then_some(out)
++            }
++        }
++        impl Window {
++            /// Bind the typed observation child of this exact, already accepted role.
++            pub fn $open(&self, role: &Role) -> Option<$watch> {
++                if role.kind() != LawnPassiveRoleKind::$kind
++                    || role.status() != Some(LawnPassiveRoleStatus::Accepted)
++                    || self.lawn_passive_role_observation().as_ref() != Some(role)
++                {
++                    return None;
++                }
++                Some($watch {
++                    role: role.clone(),
++                    native: self.platform_window.$open(role)?,
++                })
++            }
++        }
++    };
++}
++child!(
++    LawnPanelAppearanceWatch,
++    LawnPanelAppearanceObservation,
++    PlatformLawnPanelAppearanceWatch,
++    LawnPanelAppearanceState,
++    lawn_panel_appearance_observation,
++    watch_lawn_panel_appearance,
++    Panel
++);
++child!(
++    LawnDockListWatch,
++    LawnDockListObservation,
++    PlatformLawnDockListWatch,
++    LawnDockListState,
++    lawn_dock_list_observation,
++    watch_lawn_dock_list,
++    Dock
++);
+--- a/src/fast/mod.rs
++++ b/src/fast/mod.rs
+@@ -34,6 +34,7 @@
+ pub(crate) mod lawn_display_instance;
+ pub(crate) mod lawn_shell_host;
+ pub(crate) mod lawn_geometry_publisher;
++pub(crate) mod lawn_role_data;
+ pub(crate) mod lawn_passive_role;
+ pub(crate) mod layer_surface_configure;
+ pub(crate) mod layers;
+--- a/src/fast/wayland_output.rs
++++ b/src/fast/wayland_output.rs
+@@ -22,12 +22,18 @@
+ pub struct WaylandOutputToken {
+     id: u64,
+     owner: Weak<()>,
++    retired: Shared<oneshot::Receiver<()>>,
+ }
+ 
+ impl WaylandOutputToken {
+     /// Nonzero, process-local correlation key. Never compare across process restarts.
+     pub fn id(&self) -> u64 {
+         self.id
++    }
++
++    /// Wakes only for retirement of this binding, not an inventory update.
++    pub fn retired(&self) -> impl Future<Output = ()> + use<> {
++        self.retired.clone().map(|_| ())
+     }
+ 
+     /// False permanently once this binding has been retired locally.
+@@ -54,6 +60,9 @@
+ pub struct WaylandOutputOwner {
+     id: u64,
+     owner: Arc<()>,
++    retired: Shared<oneshot::Receiver<()>>,
++    // Marker drops first; reentrant readers see the token retired.
++    _notify: oneshot::Sender<()>,
+ }
+ 
+ impl WaylandOutputOwner {
+@@ -63,8 +72,11 @@
+         let id = NEXT
+             .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+             .expect("Wayland output identity space exhausted");
++        let (notify, retired) = oneshot::channel();
+         Self {
+             id,
++            retired: retired.shared(),
++            _notify: notify,
+             owner: Arc::new(()),
+         }
+     }
+@@ -74,6 +86,7 @@
+         WaylandOutputToken {
+             id: self.id,
+             owner: Arc::downgrade(&self.owner),
++            retired: self.retired.clone(),
+         }
+     }
+ }
+@@ -89,7 +102,6 @@
+ #[derive(Clone)]
+ pub struct WaylandOutputRevision {
+     stamp: WaylandOutputToken,
+-    invalidated: Shared<oneshot::Receiver<()>>,
+ }
+ 
+ impl WaylandOutputRevision {
+@@ -106,7 +118,7 @@
+ 
+     /// Wakes even if invalidation happened before the caller started waiting.
+     pub fn invalidated(&self) -> impl Future<Output = ()> + use<> {
+-        self.invalidated.clone().map(|_| ())
++        self.stamp.retired()
+     }
+ }
+ 
+@@ -129,19 +141,13 @@
+ #[doc(hidden)]
+ pub struct WaylandOutputRevisionOwner {
+     stamp: WaylandOutputOwner,
+-    invalidated: Shared<oneshot::Receiver<()>>,
+-    // Fields are dropped in order: publish staleness before waking subscribers.
+-    _notify: oneshot::Sender<()>,
+ }
+ 
+ impl WaylandOutputRevisionOwner {
+     /// Starts a fresh revision of the inventory.
+     pub fn new() -> Self {
+-        let (tx, rx) = oneshot::channel();
+         Self {
+             stamp: WaylandOutputOwner::new(),
+-            invalidated: rx.shared(),
+-            _notify: tx,
+         }
+     }
+ 
+@@ -149,7 +155,6 @@
+     pub fn revision(&self) -> WaylandOutputRevision {
+         WaylandOutputRevision {
+             stamp: self.stamp.token(),
+-            invalidated: self.invalidated.clone(),
+         }
+     }
+ }
+--- a/src/gpui.rs
++++ b/src/gpui.rs
+@@ -157,6 +157,7 @@
+ pub use platform::*;
+ 
+ pub use fast::lawn_display_instance::LawnDisplayInstanceObservation;
++pub use fast::lawn_role_data::{LawnPanelAppearanceWatch,LawnPanelAppearanceObservation,LawnPanelAppearanceState,LawnPanelPaint,PlatformLawnPanelAppearanceWatch,LawnDockListWatch,LawnDockListObservation,LawnDockListState,LawnObservedToplevel,PlatformLawnDockListWatch};
+ pub use fast::lawn_geometry_publisher::{LawnGeometryObservation, LawnGeometryPublication, LawnGeometryState, LawnGeometryWatch, PlatformLawnGeometryWatch};
+ pub use fast::lawn_shell_host::{LawnShellHostObservation, LawnShellHostStatus};
+ #[cfg(all(any(target_os="linux", target_os="freebsd"),feature="wayland"))]
+--- a/src/platform.rs
++++ b/src/platform.rs
+@@ -1380,6 +1380,8 @@
+     ) -> Option<crate::fast::wayland_lifecycle::WaylandSurfaceObservation> {
+         None
+     }
++    fn watch_lawn_panel_appearance(&self,_role:&crate::LawnPassiveRoleObservation)->Option<Box<dyn crate::PlatformLawnPanelAppearanceWatch>>{None}
++    fn watch_lawn_dock_list(&self,_role:&crate::LawnPassiveRoleObservation)->Option<Box<dyn crate::PlatformLawnDockListWatch>>{None}
+     fn lawn_passive_role_observation(&self) -> Option<crate::LawnPassiveRoleObservation> {
+         None
+     }

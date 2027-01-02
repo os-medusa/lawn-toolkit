@@ -1,0 +1,695 @@
+--- a/src/fast/lawn_shell_host/passive.rs
++++ b/src/fast/lawn_shell_host/passive.rs
+@@ -1,5 +1,6 @@
+ //! Observe the two typed passive root associations on their original manager.
+-//! No child operation, privilege, input or presentation grant is requested.
++//! Role creation observes no content, privilege, input or presentation.
++//! The distinct read-only children in passive_reads are explicitly opt-in after acceptance.
+ use super::{
+     Observer,
+     wire::{
+@@ -21,6 +22,8 @@
+     protocol::{wl_output::WlOutput, wl_surface::WlSurface},
+ };
+ 
++#[path = "passive_reads.rs"]
++mod reads;
+ type Notify = Option<oneshot::Sender<()>>;
+ 
+ struct Evidence {
+@@ -93,39 +96,34 @@
+     root: wayland_client::Weak<WlSurface>,
+     output: wayland_client::Weak<WlOutput>,
+     proxy: Option<Child>,
++    reader: Option<reads::Reader>,
+ }
+ 
+ impl State {
+     fn scope_current(&self) -> bool {
+         self.request.host().status() == Some(LawnShellHostStatus::Current)
+             && self.request.output().is_live()
+-            && self.request.revision().is_current()
++            && (self.evidence.status == LawnPassiveRoleStatus::Accepted
++                || self.request.revision().is_current())
+             && self.root.upgrade().is_ok()
+             && self.output.upgrade().is_ok()
+     }
+ 
+-    fn transition(&mut self, next: LawnPassiveRoleStatus) -> Notify {
+-        // Scope loss never permits a stale accepted event to re-mint evidence.
+-        // A server revocation retires the child even when its scope is stale.
+-        if next == LawnPassiveRoleStatus::Accepted && !self.scope_current() {
++    fn transition(&mut self, next: LawnPassiveRoleStatus) -> (Notify, Notify) {
++        if next == LawnPassiveRoleStatus::Revoked || !self.scope_current() {
+             return self.retire();
+         }
+-        let notify = self.evidence.transition(next);
+-        if next == LawnPassiveRoleStatus::Revoked
+-            && let Some(child) = self.proxy.take()
+-        {
+-            child.destroy();
+-        }
+-        notify
+-    }
+-
+-    fn retire(&mut self) -> Notify {
++        (self.evidence.transition(next), None)
++    }
++
++    fn retire(&mut self) -> (Notify, Notify) {
+         self.evidence.status = LawnPassiveRoleStatus::Revoked;
+         let notify = self.evidence.revision.retire();
++        let data = self.reader.take().and_then(|r| r.retire());
+         if let Some(child) = self.proxy.take() {
+             child.destroy();
+         }
+-        notify
++        (notify, data)
+     }
+ }
+ 
+@@ -192,6 +190,7 @@
+         root: root.downgrade(),
+         output: output.downgrade(),
+         proxy: None,
++        reader: None,
+     }));
+     let data = EventData(Arc::downgrade(&state));
+     let child = match request.kind() {
+@@ -266,7 +265,7 @@
+     /// Called before root destruction. Drop the returned notifier after
+     /// releasing native window/client state borrows.
+     #[must_use]
+-    pub(crate) fn retire(&mut self) -> Notify {
++    pub(crate) fn retire(&mut self) -> (Notify, Notify) {
+         self.state.lock().unwrap().retire()
+     }
+ }
+--- /dev/null
++++ b/src/fast/lawn_shell_host/passive_facts.rs
+@@ -0,0 +1,51 @@
++//! Per-wire-child replacement and per-wire-handle completion. No global
++//! roster barrier or task/action identifier exists in these protocols.
++#[derive(Default)]
++pub(super) struct Revisions(u64);
++impl Revisions {
++    pub(super) fn advance(&mut self, next: u64) -> bool {
++        if next == 0 || next <= self.0 {
++            return false;
++        }
++        self.0 = next;
++        true
++    }
++}
++#[derive(Default)]
++pub(super) struct Fields {
++    pub(super) identified: bool,
++    pub(super) title: Option<String>,
++    pub(super) app_id: Option<String>,
++}
++impl Fields {
++    pub(super) fn completed(&self) -> Option<(&str, &str)> {
++        self.identified.then_some(())?;
++        Some((self.title.as_deref()?, self.app_id.as_deref()?))
++    }
++}
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[test]
++    fn replacements_advance_only_within_the_original_child() {
++        let mut a = Revisions::default();
++        for (version, valid) in [(0, false), (5, true), (5, false), (2, false), (9, true)] {
++            assert_eq!(a.advance(version), valid);
++        }
++        let mut b = Revisions::default();
++        assert!(b.advance(1));
++    }
++    #[test]
++    fn incomplete_handle_is_never_an_observed_window() {
++        let mut fields = Fields {
++            title: Some(String::new()),
++            app_id: Some("text hint".into()),
++            ..Default::default()
++        };
++        assert_eq!(fields.completed(), None);
++        fields.identified = true;
++        assert_eq!(fields.completed(), Some(("", "text hint")));
++        fields.app_id = None;
++        assert_eq!(fields.completed(), None);
++    }
++}
+--- /dev/null
++++ b/src/fast/lawn_shell_host/passive_reads.rs
+@@ -0,0 +1,406 @@
++//! Native read-only children on the exact accepted role. No legacy global,
++//! sorting/grouping by app ID, interaction or general protocol binder.
++#[path = "passive_facts.rs"]
++mod facts;
++use super::super::wire::panel_appearance::cutefish_panel_appearance_v1 as paint;
++use super::{Child, Notify, Role};
++use crate::linux::WaylandClientStatePtr;
++use facts::{Fields, Revisions};
++use gpui::{
++    LawnDockListObservation, LawnDockListState, LawnObservedToplevel,
++    LawnPanelAppearanceObservation, LawnPanelAppearanceState, LawnPanelPaint,
++    LawnPassiveRoleObservation as RoleReceipt, LawnPassiveRoleStatus, PlatformLawnDockListWatch,
++    PlatformLawnPanelAppearanceWatch, WaylandLifetimeOwner, WaylandSurfaceObservation,
++};
++use std::sync::{Arc, Mutex, OnceLock, Weak};
++use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, WEnum};
++use wayland_protocols::ext::foreign_toplevel_list::v1::client::{
++    ext_foreign_toplevel_handle_v1 as handle, ext_foreign_toplevel_list_v1 as list,
++};
++
++pub(super) enum Reader {
++    Panel(Weak<Mutex<Panel>>),
++    Dock(Weak<Mutex<Dock>>),
++}
++impl Reader {
++    pub(super) fn retire(&self) -> Notify {
++        match self {
++            Self::Panel(p) => p.upgrade()?.lock().ok()?.retire(),
++            Self::Dock(d) => d.upgrade()?.lock().ok()?.stop(),
++        }
++    }
++}
++fn bounded(s: &str, max: usize) -> bool {
++    s.len()<=max&&!s.chars().any(|c|c.is_control()||matches!(c,'\u{61c}'|'\u{200e}'|'\u{200f}'|'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))
++}
++fn accepted(role: &RoleReceipt) -> bool {
++    role.status() == Some(LawnPassiveRoleStatus::Accepted)
++}
++
++pub(super) struct Panel {
++    role: RoleReceipt,
++    child: Option<paint::CutefishPanelAppearanceV1>,
++    revision: WaylandLifetimeOwner,
++    value: Arc<LawnPanelAppearanceState>,
++    staged: Option<LawnPanelPaint>,
++    versions: Revisions,
++}
++impl Panel {
++    fn retire(&mut self) -> Notify {
++        let notify = self.revision.retire();
++        self.staged = None;
++        self.value = Arc::new(LawnPanelAppearanceState::Pending);
++        if let Some(c) = self.child.take().filter(|c| c.is_alive()) {
++            c.destroy();
++        }
++        notify
++    }
++    fn publish(&mut self, version: u64) -> Notify {
++        if !self.versions.advance(version) {
++            return self.retire();
++        }
++        self.value = Arc::new(LawnPanelAppearanceState::Snapshot {
++            revision: version,
++            row: self.staged.take(),
++        });
++        std::mem::take(&mut self.revision).retire()
++    }
++}
++struct PanelWatch(Arc<Mutex<Panel>>);
++impl Drop for PanelWatch {
++    fn drop(&mut self) {
++        let n = self.0.lock().ok().and_then(|mut s| s.retire());
++        drop(n);
++    }
++}
++impl PlatformLawnPanelAppearanceWatch for PanelWatch {
++    fn observation(&self) -> Option<LawnPanelAppearanceObservation> {
++        let s = self.0.lock().ok()?;
++        let c = s.child.as_ref()?.downgrade();
++        accepted(&s.role).then(|| {
++            s.revision
++                .lawn_panel_appearance_observation(&s.role, s.value.clone(), move || {
++                    c.upgrade().is_ok()
++                })
++        })
++    }
++}
++impl Role {
++    pub(crate) fn panel_reader(
++        &self,
++        root: &WaylandSurfaceObservation,
++        expected: &RoleReceipt,
++        qh: &QueueHandle<WaylandClientStatePtr>,
++    ) -> Option<Box<dyn PlatformLawnPanelAppearanceWatch>> {
++        let role = self.observe(root)?;
++        if &role != expected || !accepted(&role) {
++            return None;
++        }
++        let mut parent = self.state.lock().ok()?;
++        if parent.reader.is_some() || !parent.scope_current() {
++            return None;
++        }
++        let Child::Panel(native) = parent.proxy.as_ref()? else {
++            return None;
++        };
++        let state = Arc::new(Mutex::new(Panel {
++            role,
++            child: None,
++            revision: Default::default(),
++            value: Arc::new(LawnPanelAppearanceState::Pending),
++            staged: None,
++            versions: Revisions::default(),
++        }));
++        let weak = Arc::downgrade(&state);
++        let child = native.get_appearance(qh, weak.clone());
++        state.lock().ok()?.child = Some(child);
++        parent.reader = Some(Reader::Panel(weak));
++        Some(Box::new(PanelWatch(state)))
++    }
++}
++impl Dispatch<paint::CutefishPanelAppearanceV1, Weak<Mutex<Panel>>> for WaylandClientStatePtr {
++    fn event(
++        _: &mut Self,
++        proxy: &paint::CutefishPanelAppearanceV1,
++        event: paint::Event,
++        data: &Weak<Mutex<Panel>>,
++        _: &Connection,
++        _: &QueueHandle<Self>,
++    ) {
++        let Some(s) = data.upgrade() else { return };
++        let Ok(mut s) = s.lock() else { return };
++        if s.child.as_ref() != Some(proxy) {
++            return;
++        }
++        let n = if !accepted(&s.role) {
++            s.retire()
++        } else {
++            match event {
++                paint::Event::State {
++                    output,
++                    flags: WEnum::Value(flags),
++                    fill_argb,
++                    gradient_argb,
++                } if s.staged.is_none()
++                    && !output.is_empty()
++                    && bounded(&output, 512)
++                    && flags.bits() & !63 == 0 =>
++                {
++                    s.staged = Some(LawnPanelPaint {
++                        output,
++                        flags: flags.bits(),
++                        fill_argb,
++                        gradient_argb,
++                    });
++                    None
++                }
++                paint::Event::Done {
++                    revision_hi,
++                    revision_lo,
++                } => s.publish((u64::from(revision_hi) << 32) | u64::from(revision_lo)),
++                _ => s.retire(),
++            }
++        };
++        drop(s);
++        drop(n);
++    }
++}
++
++const MAX_HANDLES: usize = 256;
++type NativeList = list::ExtForeignToplevelListV1;
++type NativeHandle = handle::ExtForeignToplevelHandleV1;
++#[derive(Default)]
++struct HandleData(OnceLock<Weak<Mutex<Dock>>>);
++struct Entry {
++    object: NativeHandle,
++    fields: Fields,
++    complete: Option<LawnObservedToplevel>,
++}
++pub(super) struct Dock {
++    role: RoleReceipt,
++    revision: WaylandLifetimeOwner,
++    list: Option<wayland_client::Weak<NativeList>>,
++    stopped: bool,
++    handles: Vec<Entry>,
++    value: Arc<LawnDockListState>,
++}
++impl Dock {
++    fn stop(&mut self) -> Notify {
++        if self.stopped {
++            return None;
++        }
++        self.stopped = true;
++        let n = self.revision.retire();
++        for e in &mut self.handles {
++            e.fields = Fields::default();
++            e.complete = None;
++        }
++        self.value = Arc::new(LawnDockListState::Observed(Vec::new()));
++        if let Some(list) = self.list.as_ref().and_then(|l| l.upgrade().ok()) {
++            list.stop();
++        }
++        n
++    }
++    fn finish(&mut self) {
++        self.stopped = true;
++        for item in self.handles.drain(..) {
++            if item.object.is_alive() {
++                item.object.destroy();
++            }
++        }
++        if let Some(list) = self.list.take().and_then(|l| l.upgrade().ok()) {
++            list.destroy();
++        }
++        self.value = Arc::new(LawnDockListState::Observed(Vec::new()));
++    }
++    fn publish(&mut self) -> Notify {
++        let rows = self
++            .handles
++            .iter()
++            .filter_map(|e| e.complete.clone())
++            .collect();
++        let next = LawnDockListState::Observed(rows);
++        if self.value.as_ref() == &next {
++            return None;
++        }
++        self.value = Arc::new(next);
++        std::mem::take(&mut self.revision).retire()
++    }
++}
++struct DockWatch(Arc<Mutex<Dock>>);
++impl Drop for DockWatch {
++    fn drop(&mut self) {
++        let n = self.0.lock().ok().and_then(|mut s| s.stop());
++        drop(n);
++    }
++}
++impl PlatformLawnDockListWatch for DockWatch {
++    fn observation(&self) -> Option<LawnDockListObservation> {
++        let s = self.0.lock().ok()?;
++        if s.stopped || !accepted(&s.role) {
++            return None;
++        }
++        let l = s.list.as_ref()?.clone();
++        Some(
++            s.revision
++                .lawn_dock_list_observation(&s.role, s.value.clone(), move || l.upgrade().is_ok()),
++        )
++    }
++}
++impl Role {
++    pub(crate) fn dock_reader(
++        &self,
++        root: &WaylandSurfaceObservation,
++        expected: &RoleReceipt,
++        qh: &QueueHandle<WaylandClientStatePtr>,
++    ) -> Option<Box<dyn PlatformLawnDockListWatch>> {
++        let role = self.observe(root)?;
++        if &role != expected || !accepted(&role) {
++            return None;
++        }
++        let mut parent = self.state.lock().ok()?;
++        if parent.reader.is_some() || !parent.scope_current() {
++            return None;
++        }
++        let Child::Dock(native) = parent.proxy.as_ref()? else {
++            return None;
++        };
++        let state = Arc::new(Mutex::new(Dock {
++            role,
++            revision: Default::default(),
++            list: None,
++            stopped: false,
++            handles: Vec::new(),
++            value: Arc::new(LawnDockListState::Observed(Vec::new())),
++        }));
++        // Object userdata keeps only cleanup state after the last watcher.
++        // Its link back to the list is weak: no owner cycle on disconnect.
++        let list = native.get_toplevel_list(qh, state.clone());
++        state.lock().ok()?.list = Some(list.downgrade());
++        parent.reader = Some(Reader::Dock(Arc::downgrade(&state)));
++        Some(Box::new(DockWatch(state)))
++    }
++}
++impl Dispatch<NativeList, Arc<Mutex<Dock>>> for WaylandClientStatePtr {
++    wayland_client::event_created_child!(WaylandClientStatePtr,NativeList,[0=>(NativeHandle,HandleData::default())]);
++    fn event(
++        _: &mut Self,
++        proxy: &NativeList,
++        event: list::Event,
++        s: &Arc<Mutex<Dock>>,
++        _: &Connection,
++        _: &QueueHandle<Self>,
++    ) {
++        let Ok(mut st) = s.lock() else {
++            return;
++        };
++        if st.list.as_ref().and_then(|v| v.upgrade().ok()).as_ref() != Some(proxy) {
++            if let list::Event::Toplevel { toplevel } = event {
++                toplevel.destroy();
++            }
++            return;
++        }
++        let n = match event {
++            list::Event::Finished => {
++                let n = st.revision.retire();
++                st.finish();
++                n
++            }
++            list::Event::Toplevel { toplevel } => {
++                if st.stopped
++                    || !accepted(&st.role)
++                    || st.handles.len() >= MAX_HANDLES
++                    || !toplevel
++                        .data::<HandleData>()
++                        .is_some_and(|d| d.0.set(Arc::downgrade(s)).is_ok())
++                {
++                    toplevel.destroy();
++                    st.stop()
++                } else {
++                    st.handles.push(Entry {
++                        object: toplevel,
++                        fields: Fields::default(),
++                        complete: None,
++                    });
++                    None
++                }
++            }
++            _ => st.stop(),
++        };
++        drop(st);
++        drop(n);
++    }
++}
++impl Dispatch<NativeHandle, HandleData> for WaylandClientStatePtr {
++    fn event(
++        _: &mut Self,
++        proxy: &NativeHandle,
++        event: handle::Event,
++        data: &HandleData,
++        _: &Connection,
++        _: &QueueHandle<Self>,
++    ) {
++        let Some(st) = data.0.get().and_then(|s| s.upgrade()) else {
++            return;
++        };
++        let Ok(mut s) = st.lock() else {
++            return;
++        };
++        let Some(i) = s.handles.iter().position(|e| &e.object == proxy) else {
++            return;
++        };
++        if matches!(event, handle::Event::Closed) {
++            let e = s.handles.remove(i);
++            if e.object.is_alive() {
++                e.object.destroy();
++            }
++            let n = if !s.stopped && accepted(&s.role) {
++                s.publish()
++            } else {
++                s.stop()
++            };
++            drop(s);
++            drop(n);
++            return;
++        }
++        if s.stopped {
++            return;
++        }
++        let n = if !accepted(&s.role) {
++            s.stop()
++        } else {
++            let e = &mut s.handles[i];
++            match event {
++                handle::Event::Identifier { identifier }
++                    if !e.fields.identified
++                        && !identifier.is_empty()
++                        && bounded(&identifier, 512) =>
++                {
++                    e.fields.identified = true;
++                    None
++                }
++                handle::Event::Title { title } => {
++                    e.fields.title = bounded(&title, 1024).then_some(title);
++                    None
++                }
++                handle::Event::AppId { app_id } => {
++                    e.fields.app_id = bounded(&app_id, 512).then_some(app_id);
++                    None
++                }
++                handle::Event::Done => {
++                    e.complete = e
++                        .fields
++                        .completed()
++                        .map(|(title, app_id)| LawnObservedToplevel {
++                            title: title.to_owned(),
++                            app_id: app_id.to_owned(),
++                        });
++                    s.publish()
++                }
++                _ => s.stop(),
++            }
++        };
++        drop(s);
++        drop(n);
++    }
++}
+--- a/src/fast/lawn_shell_host/wire.rs
++++ b/src/fast/lawn_shell_host/wire.rs
+@@ -24,7 +24,7 @@
+     wayland_scanner::generate_client_code!("src/fast/lawn_shell_host/cutefish-global-menu-v1.xml");
+ }
+ 
+-mod panel_appearance {
++pub(super) mod panel_appearance {
+     use wayland_client;
+     pub mod __interfaces {
+         wayland_scanner::generate_interfaces!(
+--- a/src/fast/wayland_outputs/inventory.rs
++++ b/src/fast/wayland_outputs/inventory.rs
+@@ -22,6 +22,8 @@
+     conflicting_names: bool,
+ }
+ 
++pub(crate) type ChangeOwners = (WaylandOutputRevisionOwner, Option<WaylandOutputOwner>);
++
+ pub(super) struct Inventory<K> {
+     // Registry order is only for reproducible diagnostics, never to pick an output.
+     bindings: BTreeMap<u32, Binding<K>>,
+@@ -40,13 +42,8 @@
+         self.revision.revision()
+     }
+ 
+-    pub(super) fn bind(
+-        &mut self,
+-        global: u32,
+-        version: u32,
+-        object: Option<K>,
+-    ) -> WaylandOutputRevisionOwner {
+-        self.bindings.insert(
++    pub(super) fn bind(&mut self, global: u32, version: u32, object: Option<K>) -> ChangeOwners {
++        let old = self.bindings.insert(
+             global,
+             Binding {
+                 object,
+@@ -57,20 +54,16 @@
+                 conflicting_names: false,
+             },
+         );
+-        std::mem::take(&mut self.revision)
++        (std::mem::take(&mut self.revision), old.map(|b| b.owner))
+     }
+ 
+-    pub(super) fn remove(&mut self, global: u32) -> Option<WaylandOutputRevisionOwner> {
++    pub(super) fn remove(&mut self, global: u32) -> Option<ChangeOwners> {
+         self.bindings
+             .remove(&global)
+-            .map(|_| std::mem::take(&mut self.revision))
++            .map(|old| (std::mem::take(&mut self.revision), Some(old.owner)))
+     }
+ 
+-    pub(super) fn change(
+-        &mut self,
+-        object: &K,
+-        change: Change<'_>,
+-    ) -> Option<WaylandOutputRevisionOwner> {
++    pub(super) fn change(&mut self, object: &K, change: Change<'_>) -> Option<ChangeOwners> {
+         let binding = self
+             .bindings
+             .values_mut()
+@@ -93,7 +86,7 @@
+             Change::Property => binding.settled = false,
+             Change::Done => binding.settled = true,
+         }
+-        (was_settled != binding.settled).then(|| std::mem::take(&mut self.revision))
++        (was_settled != binding.settled).then(|| (std::mem::take(&mut self.revision), None))
+     }
+ 
+     pub(super) fn settling(&self) -> bool {
+--- a/src/fast/wayland_outputs/mod.rs
++++ b/src/fast/wayland_outputs/mod.rs
+@@ -14,7 +14,7 @@
+ };
+ use gpui::{
+     BackgroundExecutor, DisplayId, WaylandOutputBarrier, WaylandOutputRevision,
+-    WaylandOutputRevisionOwner, WaylandOutputSnapshot, WaylandOutputToken,
++    WaylandOutputSnapshot, WaylandOutputToken,
+ };
+ use gpui_util::collections::FxHashMap;
+ use inventory::{Change, Inventory};
+@@ -143,7 +143,7 @@
+     state: &mut WaylandClientState,
+     global: u32,
+     version: u32,
+-) -> Option<WaylandOutputRevisionOwner> {
++) -> Option<inventory::ChangeOwners> {
+     Some(state.fast_outputs.inventory.bind(global, version, None))
+ }
+ 
+@@ -151,7 +151,7 @@
+     state: &mut WaylandClientState,
+     global: u32,
+     output: &wl_output::WlOutput,
+-) -> Option<WaylandOutputRevisionOwner> {
++) -> Option<inventory::ChangeOwners> {
+     Some(
+         state
+             .fast_outputs
+@@ -163,7 +163,7 @@
+ pub(crate) fn removed(
+     state: &mut WaylandClientState,
+     global: u32,
+-) -> Option<WaylandOutputRevisionOwner> {
++) -> Option<inventory::ChangeOwners> {
+     state.fast_outputs.inventory.remove(global)
+ }
+ 
+@@ -171,7 +171,7 @@
+     state: &mut WaylandClientState,
+     output: &wl_output::WlOutput,
+     event: &wl_output::Event,
+-) -> Option<WaylandOutputRevisionOwner> {
++) -> Option<inventory::ChangeOwners> {
+     let change = match event {
+         wl_output::Event::Name { name } => Change::Name(name),
+         wl_output::Event::Done => Change::Done,
+--- a/src/linux/wayland/window.rs
++++ b/src/linux/wayland/window.rs
+@@ -844,7 +844,7 @@
+             background_effects.destroy();
+         }
+ 
+-        let passive_retired = state.fast_passive_role.as_mut().and_then(|r| r.retire());
++        let passive_retired = state.fast_passive_role.as_mut().map(|r| r.retire());
+         drop(state.fast_passive_role.take());
+         state.surface_state.destroy();
+         crate::fast::wayland_window_init::destroy_root(
+@@ -2168,6 +2168,14 @@
+         crate::fast::wayland_lifecycle::surface(self)
+     }
+ 
++    fn watch_lawn_panel_appearance(&self, role:&gpui::LawnPassiveRoleObservation)->Option<Box<dyn gpui::PlatformLawnPanelAppearanceWatch>>{
++        let root=self.wayland_surface_observation()?;let s=self.borrow();
++        s.fast_passive_role.as_ref()?.panel_reader(&root,role,&s.globals.qh)
++    }
++    fn watch_lawn_dock_list(&self, role:&gpui::LawnPassiveRoleObservation)->Option<Box<dyn gpui::PlatformLawnDockListWatch>>{
++        let root=self.wayland_surface_observation()?;let s=self.borrow();
++        s.fast_passive_role.as_ref()?.dock_reader(&root,role,&s.globals.qh)
++    }
+     fn lawn_passive_role_observation(&self) -> Option<gpui::LawnPassiveRoleObservation> {
+         let root = self.wayland_surface_observation()?;
+         self.borrow().fast_passive_role.as_ref()?.observe(&root)

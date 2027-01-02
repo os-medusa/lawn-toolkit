@@ -70,6 +70,12 @@ GEOMETRY_OBSERVER_CHECKSUMS = {
 }
 
 
+ACCEPTED_READERS_CHECKSUMS = {
+    "gpui-fast": "ae4335c6b5f2efec04426a005e65b12ee975e3a71af946c9b841ffc53b41931f",
+    "gpui-fast-linux": "473beae9776cddf5de4ba821ceb4ac9c7c7d784ce8b395270cdd4602f77c12f1",
+}
+
+
 def prepare(destination, archives):
     destination = destination.absolute()
     if destination.exists() or destination.is_symlink():
@@ -130,6 +136,12 @@ def prepare(destination, archives):
                 local = (ROOT / "patches" / f"{dirname}-geometry-observer.patch").read_bytes()
                 if hashlib.sha256(local).hexdigest() != GEOMETRY_OBSERVER_CHECKSUMS[name]:
                     raise ValueError(f"unexpected geometry observer patch checksum: {name} {VERSION}")
+                subprocess.run(["patch", "--batch", "--forward", "--fuzz=0", "-p1"],
+                               cwd=staging / dirname, input=local, check=True)
+            if name in ACCEPTED_READERS_CHECKSUMS:
+                local = (ROOT / "patches" / f"{dirname}-accepted-readers.patch").read_bytes()
+                if hashlib.sha256(local).hexdigest() != ACCEPTED_READERS_CHECKSUMS[name]:
+                    raise ValueError(f"unexpected accepted readers patch checksum: {name} {VERSION}")
                 subprocess.run(["patch", "--batch", "--forward", "--fuzz=0", "-p1"],
                                cwd=staging / dirname, input=local, check=True)
             path = json.dumps(str(destination / dirname), ensure_ascii=False)
