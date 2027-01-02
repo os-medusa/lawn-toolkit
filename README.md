@@ -84,8 +84,18 @@ cargo build --features lawn-toolkit/native-frame-presentation --config "$PWD/dep
 For exact LayerShell output selection, enable `lawn-toolkit/native-output-inventory`
 instead of, or alongside, `lawn-toolkit/native-frame-presentation`. Stock builds need neither feature.
 Keep using the generated config on subsequent builds; review the first lockfile change.
-Existing GPUI overrides must be combined in the same source directories, not
-replaced. The helper does not touch Cargo's cache or enable the scroll/pointer
+The three original GPUI 0.1.24 registry archives and the presentation patches
+through GPUI `f837203be3caff8a9a70466ecb0fb8f4c0e8a80c` are unchanged. The helper
+applies two separately checksummed local route-observation patches for GPUI and
+GPUI Linux, derived from reviewed candidate Git tree
+`b2736899a208ff7612441d8afc3f56eb5f6c48c2` on that exact parent. This is a local
+release-overlay delta, not a published GPUI commit or a new registry release.
+It adds only the route observed by the exact current GPUI connection; no
+connection selection, fallback, authentication, roles, or privileges change.
+Package provenance must account for the helper, all three original presentation
+patches and both local route-observation patches, the exact Toolkit revision,
+and the original archive checksums. Existing GPUI overrides must be combined in
+the same source directories, not replaced. The helper does not touch Cargo's cache or enable the scroll/pointer
 patches. Register `track_frame` in the owning role's root render; after awaiting,
 check `for_current` against the live content pin. Native configure, input and secure
 session admission remain separate. No positive result is synthesized on a backend

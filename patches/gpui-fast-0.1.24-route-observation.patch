@@ -1,0 +1,76 @@
+--- a/src/fast/wayland_lifecycle.rs
++++ b/src/fast/wayland_lifecycle.rs
+@@ -75,9 +75,21 @@
+         &self,
+         healthy: impl Fn() -> bool + Send + Sync + 'static,
+     ) -> WaylandConnectionObservation {
++        self.connection_with_route(healthy, None)
++    }
++
++    /// Private platform seam. Record the route of the already constructed
++    /// connection. This is never an authentication or role grant.
++    #[doc(hidden)]
++    pub fn connection_with_route(
++        &self,
++        healthy: impl Fn() -> bool + Send + Sync + 'static,
++        route: Option<WaylandConnectionRoute>,
++    ) -> WaylandConnectionObservation {
+         WaylandConnectionObservation {
+             lifetime: self.lifetime(),
+             healthy: Arc::new(healthy),
++            route,
+         }
+     }
+ 
+@@ -88,6 +100,17 @@
+             connection: connection.clone(),
+         }
+     }
++}
++
++/// How the native backend obtained its already-open rendering connection.
++/// This describes only the route actually used, not the peer, credentials,
++/// permissions, supervisor, or whether an inherited descriptor was expected.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum WaylandConnectionRoute {
++    /// GPUI opened the existing named-socket route.
++    NamedSocket,
++    /// GPUI adopted the existing inherited socket route.
++    InheritedSocket,
+ }
+ 
+ /// One incarnation of the Wayland connection used by the running GPUI app.
+@@ -96,12 +119,20 @@
+ pub struct WaylandConnectionObservation {
+     lifetime: Lifetime,
+     healthy: Arc<dyn Fn() -> bool + Send + Sync>,
++    route: Option<WaylandConnectionRoute>,
+ }
+ 
+ impl WaylandConnectionObservation {
+     /// False once GPUI observes disconnect or retires this connection. Not a liveness probe.
+     pub fn is_current(&self) -> bool {
+         self.lifetime.is_current() && (self.healthy)()
++    }
++
++    /// Read the native route of this exact current rendering connection.
++    /// None means that the observation is stale or did not record a route.
++    /// This does not inspect the environment or authorize any native action.
++    pub fn route(&self) -> Option<WaylandConnectionRoute> {
++        if self.is_current() { self.route } else { None }
+     }
+ 
+     /// Resolves on retirement, including if retirement preceded registration. Shutdown code
+--- a/src/gpui.rs
++++ b/src/gpui.rs
+@@ -172,7 +172,9 @@
+ 
+ #[doc(hidden)]
+ pub use fast::wayland_lifecycle::WaylandLifetimeOwner;
+-pub use fast::wayland_lifecycle::{WaylandConnectionObservation, WaylandSurfaceObservation};
++pub use fast::wayland_lifecycle::{
++    WaylandConnectionObservation, WaylandConnectionRoute, WaylandSurfaceObservation,
++};
+ 
+ pub use fast::wayland_output::{
+     WaylandOutput, WaylandOutputBarrier, WaylandOutputRevision, WaylandOutputSnapshot,

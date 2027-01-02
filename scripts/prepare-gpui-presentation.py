@@ -13,6 +13,11 @@ import urllib.request
 # Runtime source: GPUI Fast v0.1.24 (b1e7ad51e41173c6a7919c71bf0c7179395629e1)
 # plus presentation, output, configure, host lifecycle and advisory display
 # instance labels through f837203be3caff8a9a70466ecb0fb8f4c0e8a80c.
+# Separate reviewed local route-observation delta: GPUI candidate tree
+# b2736899a208ff7612441d8afc3f56eb5f6c48c2 on that exact parent. This is
+# not a new upstream commit or registry release. The original presentation
+# patches remain unchanged; the additional delta observes the actual route
+# of the existing connection without changing attach behavior or privileges.
 # Standalone real-Wayland CI examples are not distributed in the registry overlay.
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = "0.1.24"
@@ -22,6 +27,11 @@ CRATE_CHECKSUMS = {
     "gpui-fast": "f7124dfc2d1ac20f672de5723b8bbe9d13e25e7c099854c80f9e8f9a86324c69",
     "gpui-fast-linux": "6cc51a31e5e6ced7a24010af692016d99c3748c5aaa00873e6f9179dd94e24ec",
     "gpui-fast-wgpu": "7df1e27a9689cb0d26b5107473baacd1210dae6ef12913b98f5f253a683731e9",
+}
+# Exact separate local patch bytes, applied only after the existing patches.
+ROUTE_OBSERVATION_CHECKSUMS = {
+    "gpui-fast": "b844f7b5130f84909e299ce76ecb2ede7459ea2400a26873e636e493c059dbfd",
+    "gpui-fast-linux": "dca3b10dcc6a24c41c2a19a71e7408b99d5ce41cb2847a7df0b6f4935cf8f00d",
 }
 
 
@@ -51,6 +61,12 @@ def prepare(destination, archives):
             with (ROOT / "patches" / f"{dirname}-presentation.patch").open("rb") as patch:
                 subprocess.run(["patch", "--batch", "--forward", "--fuzz=0", "-p1"],
                                cwd=staging / dirname, stdin=patch, check=True)
+            if name in ROUTE_OBSERVATION_CHECKSUMS:
+                local = (ROOT / "patches" / f"{dirname}-route-observation.patch").read_bytes()
+                if hashlib.sha256(local).hexdigest() != ROUTE_OBSERVATION_CHECKSUMS[name]:
+                    raise ValueError(f"unexpected route observation patch checksum: {name} {VERSION}")
+                subprocess.run(["patch", "--batch", "--forward", "--fuzz=0", "-p1"],
+                               cwd=staging / dirname, input=local, check=True)
             path = json.dumps(str(destination / dirname), ensure_ascii=False)
             config.append(f"{name} = {{ path = {path} }}")
         (staging / "patch.toml").write_text("\n".join(config) + "\n")

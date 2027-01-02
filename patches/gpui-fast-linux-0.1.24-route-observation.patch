@@ -1,0 +1,71 @@
+--- a/src/fast/wayland_connection.rs
++++ b/src/fast/wayland_connection.rs
+@@ -88,7 +88,7 @@
+     fn a_protocol_error_ends_the_event_loop() {
+         let (client, mut server) = UnixStream::pair().unwrap();
+         let connection = Connection::from_socket(client).unwrap();
+-        let (_owner, observed) = crate::fast::wayland_lifecycle::host(&connection);
++        let (_owner, observed) = crate::fast::wayland_lifecycle::host(&connection, None);
+         assert!(observed.is_current());
+         let queue = connection.new_event_queue::<State>();
+         let _registry = connection.display().get_registry(&queue.handle(), ());
+--- a/src/fast/wayland_lifecycle.rs
++++ b/src/fast/wayland_lifecycle.rs
+@@ -2,18 +2,33 @@
+     DisplayConnection,
+     wayland::window::{WaylandWindow, WaylandWindowState, WaylandWindowStatePtr},
+ };
+-use gpui::WaylandLifetimeOwner;
+ pub(crate) use gpui::{
+     WaylandConnectionObservation as ConnectionObservation,
+     WaylandSurfaceObservation as SurfaceObservation,
+ };
++use gpui::{WaylandConnectionRoute, WaylandLifetimeOwner};
+ use wayland_client::Connection;
+ 
+-pub(crate) fn host(conn: &Connection) -> (WaylandLifetimeOwner, ConnectionObservation) {
++/// Read the input to the existing attach match, not ambient startup hints.
++/// The route is published only if the resulting connection becomes current.
++pub(crate) fn route(inherited_socket: bool) -> WaylandConnectionRoute {
++    if inherited_socket {
++        WaylandConnectionRoute::InheritedSocket
++    } else {
++        WaylandConnectionRoute::NamedSocket
++    }
++}
++
++pub(crate) fn host(
++    conn: &Connection,
++    route: Option<WaylandConnectionRoute>,
++) -> (WaylandLifetimeOwner, ConnectionObservation) {
+     let owner = WaylandLifetimeOwner::default();
+     let backend = conn.backend().downgrade();
+-    let observed =
+-        owner.connection(move || backend.upgrade().is_some_and(|b| b.last_error().is_none()));
++    let observed = owner.connection_with_route(
++        move || backend.upgrade().is_some_and(|b| b.last_error().is_none()),
++        route,
++    );
+     (owner, observed)
+ }
+ 
+--- a/src/linux/wayland/client.rs
++++ b/src/linux/wayland/client.rs
+@@ -999,6 +999,7 @@
+         inherited_socket: Option<UnixStream>,
+         activation_token: Option<String>,
+     ) -> anyhow::Result<Self> {
++        let fast_route = crate::fast::wayland_lifecycle::route(inherited_socket.is_some());
+         let stream = match inherited_socket {
+             Some(stream) => stream,
+             None => {
+@@ -1060,7 +1061,8 @@
+         let seat = seat.context("Wayland compositor does not provide wl_seat")?;
+         let foreground_executor = common.borrow().foreground_executor.clone();
+         let background_executor = foreground_executor.background_executor();
+-        let (fast_host_lifetime, fast_host) = crate::fast::wayland_lifecycle::host(&conn);
++        let (fast_host_lifetime, fast_host) =
++            crate::fast::wayland_lifecycle::host(&conn, Some(fast_route));
+         let fast_display_instance = crate::fast::lawn_display_instance::Observer::new(&globals, &qh);
+         let globals = Globals::new(
+             globals,
