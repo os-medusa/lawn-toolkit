@@ -1,0 +1,65 @@
+--- a/src/linux/platform.rs
++++ b/src/linux/platform.rs
+@@ -295,6 +295,8 @@
+     initial_windowing: RefCell<Option<WindowingRequest>>,
+     /// Taken by the connection made when `run` starts.
+     startup_environment: RefCell<Option<StartupEnvironment>>,
++    #[cfg(feature = "wayland")]
++    inherited_only: std::cell::Cell<bool>,
+     /// A requested switch waiting for the event loop to apply it.
+     pending_mode: RefCell<Option<WindowingRequest>>,
+     transition_waiter: RefCell<Option<oneshot::Sender<anyhow::Result<()>>>>,
+@@ -337,6 +339,8 @@
+             allowed_modes,
+             initial_windowing: RefCell::new(None),
+             startup_environment: RefCell::new(Some(startup)),
++            #[cfg(feature = "wayland")]
++            inherited_only: std::cell::Cell::new(false),
+             pending_mode: RefCell::new(None),
+             transition_waiter: RefCell::new(None),
+         }
+@@ -404,6 +408,14 @@
+         environment: &GraphicalEnvironment,
+         startup: StartupEnvironment,
+     ) -> anyhow::Result<DisplayConnection> {
++        // Check the actual captured input at the only native connect boundary,
++        // before WaylandConnection::attach can choose its normal named route.
++        #[cfg(feature = "wayland")]
++        anyhow::ensure!(
++            !self.inherited_only.get()
++                || (matches!(backend, Backend::Wayland) && startup.wayland_socket.is_some()),
++            "inherited Wayland startup transport unavailable"
++        );
+         let loop_handle = self.loop_handle.clone();
+         let common = self.common.clone();
+         match backend {
+@@ -684,7 +696,29 @@
+         *self.initial_windowing.borrow_mut() = Some(request);
+     }
+ 
++    #[cfg(feature = "wayland")]
++    fn require_inherited_wayland(&self) -> bool {
++        // Only a Wayland-only initial request may opt in; existing ordinary
++        // users (including all-modes applications) retain their default route.
++        if self.allowed_modes != WindowingModes::WAYLAND
++            || !self.startup_environment.borrow().as_ref().is_some_and(|s| s.wayland_socket.is_some())
++            || !matches!(
++                self.initial_windowing.borrow().as_ref(),
++                Some(WindowingRequest::Windowed(e))
++                    if matches!(select_backend(self.allowed_modes, e), Some(Backend::Wayland))
++            )
++        {
++            return false;
++        }
++        self.inherited_only.set(true);
++        true
++    }
++
+     fn request_windowing(&self, request: WindowingRequest) -> Task<anyhow::Result<()>> {
++        #[cfg(feature = "wayland")]
++        if self.inherited_only.get() {
++            return Task::ready(Err(anyhow::anyhow!("inherited Wayland transport cannot change")));
++        }
+         self.request_mode(request)
+     }
+ 

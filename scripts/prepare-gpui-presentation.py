@@ -52,6 +52,12 @@ SHELL_HOST_OBSERVATION_CHECKSUMS = {
 }
 
 
+INHERITED_STARTUP_CHECKSUMS = {
+    "gpui-fast": "9a6f0da71010e7c57de7762a7116876addd32392c8b4b2cbc4b97e8bd3d79c7d",
+    "gpui-fast-linux": "c8b1915a1afcb5c90803f0f060f2b868e6495dec75026f734f6ce3cee8de8491",
+}
+
+
 def prepare(destination, archives):
     destination = destination.absolute()
     if destination.exists() or destination.is_symlink():
@@ -94,6 +100,12 @@ def prepare(destination, archives):
                 local = (ROOT / "patches" / f"{dirname}-shell-host-observation.patch").read_bytes()
                 if hashlib.sha256(local).hexdigest() != SHELL_HOST_OBSERVATION_CHECKSUMS[name]:
                     raise ValueError(f"unexpected shell host observation patch checksum: {name} {VERSION}")
+                subprocess.run(["patch", "--batch", "--forward", "--fuzz=0", "-p1"],
+                               cwd=staging / dirname, input=local, check=True)
+            if name in INHERITED_STARTUP_CHECKSUMS:
+                local = (ROOT / "patches" / f"{dirname}-inherited-startup.patch").read_bytes()
+                if hashlib.sha256(local).hexdigest() != INHERITED_STARTUP_CHECKSUMS[name]:
+                    raise ValueError(f"unexpected inherited startup patch checksum: {name} {VERSION}")
                 subprocess.run(["patch", "--batch", "--forward", "--fuzz=0", "-p1"],
                                cwd=staging / dirname, input=local, check=True)
             path = json.dumps(str(destination / dirname), ensure_ascii=False)

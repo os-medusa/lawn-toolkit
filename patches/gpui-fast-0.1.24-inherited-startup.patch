@@ -1,0 +1,37 @@
+--- a/src/app.rs
++++ b/src/app.rs
+@@ -308,6 +308,22 @@
+     pub fn with_windowing(self, request: WindowingRequest) -> Self {
+         self.0.borrow().platform.set_initial_windowing(request);
+         self
++    }
++
++    /// Run a Wayland-only application on the ordinary transport already captured
++    /// by its platform. Fail before running if there is no inherited transport.
++    /// This opt-in never opens a named display or enables windowing-mode changes.
++    /// It does not authenticate the compositor or grant any surface role.
++    pub fn run_on_inherited_wayland<F>(self, on_finish_launching: F) -> anyhow::Result<()>
++    where
++        F: 'static + FnOnce(&mut App),
++    {
++        anyhow::ensure!(
++            self.0.borrow().platform.require_inherited_wayland(),
++            "inherited Wayland startup transport unavailable"
++        );
++        self.run(on_finish_launching);
++        Ok(())
+     }
+ 
+     /// Start the application. The provided callback will be called once the
+--- a/src/platform.rs
++++ b/src/platform.rs
+@@ -374,6 +374,9 @@
+     /// Sets the windowing mode the platform starts in. Called before `run`. See
+     /// [`Application::with_windowing`].
+     fn set_initial_windowing(&self, _request: WindowingRequest) {}
++    /// Refuse a named initial connection and future windowing changes.
++    /// Unsupported platforms fail before entering the run loop.
++    fn require_inherited_wayland(&self) -> bool { false }
+     fn request_windowing(&self, _request: WindowingRequest) -> Task<anyhow::Result<()>> {
+         Task::ready(Err(anyhow::anyhow!(
+             "this platform cannot switch between headless and windowed modes"
