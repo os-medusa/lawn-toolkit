@@ -1,0 +1,371 @@
+--- a/src/fast/lawn_passive_role.rs
++++ b/src/fast/lawn_passive_role.rs
+@@ -11,9 +11,11 @@
+ /// The two independent component associations. Never inferred from a namespace.
+ #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+ pub enum LawnPassiveRoleKind {
+-    /// Passive panel root.
++    /// A placement with no component data observation.
++    PlacementOnly,
++    /// Panel observations (not placement authority).
+     Panel,
+-    /// Passive dock root.
++    /// Dock observations (not placement authority).
+     Dock,
+ }
+ 
+@@ -28,11 +30,38 @@
+     Revoked,
+ }
+ 
++/// One logical output edge, independent of the contents of the window.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++#[repr(u32)]
++pub enum LawnEdge {
++    /// North.
++    Top = 1,
++    /// South.
++    Bottom = 2,
++    /// West.
++    Left = 4,
++    /// East.
++    Right = 8,
++}
++
++/// Requested capability on a single verified native edge surface.
++/// Independent of any optional data observer; no keyboard or window control.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct LawnEdgePlacement {
++    /// Anchor (optionally stretched across the perpendicular axis).
++    pub edge: LawnEdge,
++    /// Maximum logical extent across that edge, from 1 to 512 inclusive.
++    pub max_thickness: u32,
++    /// Allow local pointer input after acceptance.
++    pub pointer: bool,
++}
++
+ /// Internal transport parameters of one exact typed native request.
+ #[doc(hidden)]
+ #[derive(Clone, Debug)]
+ pub struct LawnScopedRoleRequest {
+     kind: LawnPassiveRoleKind,
++    placement: Option<LawnEdgePlacement>,
+     host: LawnShellHostObservation,
+     output: WaylandOutputToken,
+     revision: WaylandOutputRevision,
+@@ -42,6 +71,10 @@
+     /// Component chosen explicitly, never derived from a string.
+     pub fn kind(&self) -> LawnPassiveRoleKind {
+         self.kind
++    }
++    /// Generic placement; absent only on the explicitly legacy API.
++    pub fn placement(&self) -> Option<LawnEdgePlacement> {
++        self.placement
+     }
+     /// Original manager revision.
+     pub fn host(&self) -> &LawnShellHostObservation {
+@@ -73,9 +106,25 @@
+     request: LawnScopedRoleRequest,
+     surface: WaylandSurfaceObservation,
+     status: LawnPassiveRoleStatus,
++    accepted_root: bool,
+     healthy: Arc<dyn Fn() -> bool + Send + Sync>,
+ }
+ impl LawnPassiveRoleObservation {
++    /// Backend-only: this data child was created on an already accepted
++    /// native root. Its pending phase follows that output incarnation, not
++    /// the original startup inventory generation.
++    #[doc(hidden)]
++    pub fn on_accepted_root(mut self, root: &Self) -> Option<Self> {
++        if root.status() != Some(LawnPassiveRoleStatus::Accepted)
++            || self.surface() != root.surface()
++            || self.host() != root.host()
++            || self.output() != root.output()
++        {
++            return None;
++        }
++        self.accepted_root = true;
++        Some(self)
++    }
+     /// The component associated with this root.
+     pub fn kind(&self) -> LawnPassiveRoleKind {
+         self.request.kind()
+@@ -96,7 +145,8 @@
+     pub fn status(&self) -> Option<LawnPassiveRoleStatus> {
+         (self.life.is_current()
+             && self.request.bound()
+-            && (self.status == LawnPassiveRoleStatus::Accepted
++            && (self.accepted_root
++                || self.status == LawnPassiveRoleStatus::Accepted
+                 || self.request.revision.is_current())
+             && self.surface.is_current()
+             && self.surface.connection() == self.host().connection()
+@@ -113,7 +163,7 @@
+             }
+             use futures::FutureExt as _;
+             let output = async {
+-                if this.status == LawnPassiveRoleStatus::Accepted {
++                if this.accepted_root || this.status == LawnPassiveRoleStatus::Accepted {
+                     this.request.output().retired().await;
+                 } else {
+                     this.request.revision().invalidated().await;
+@@ -162,10 +212,37 @@
+             surface: surface.clone(),
+             status,
+             healthy: Arc::new(healthy),
++            accepted_root: false,
+         }
+     }
+ }
+ impl Window {
++    /// Independently observed accepted/pending/revoked data child on this exact native edge.
++    /// Missing or denied data does not withdraw its placement.
++    pub fn lawn_edge_data_observation(&self) -> Option<LawnPassiveRoleObservation> {
++        self.platform_window.lawn_edge_data_observation()
++    }
++    /// Apply the visible root's reservation and local pointer rectangles in one commit.
++    /// Requires positive, exact-root presentation. Empty rectangles mean pass-through.
++    pub fn apply_lawn_edge_layout(
++        &self,
++        content: &crate::LawnPresentedContent,
++        zone: u32,
++        region: &[crate::Bounds<crate::Pixels>],
++    ) -> bool {
++        content.role().is_some_and(|role| {
++            self.platform_window
++                .apply_lawn_edge_layout(role, zone, region)
++        })
++    }
++    /// Remove local input during observation changes without changing the work area.
++    pub fn suspend_lawn_edge_input(&self, role: &LawnPassiveRoleObservation) -> bool {
++        self.platform_window.suspend_lawn_edge_input(role)
++    }
++    /// Withdraw a current edge's reservation and input, even without a frame receipt.
++    pub fn clear_lawn_edge_layout(&self, role: &LawnPassiveRoleObservation) -> bool {
++        self.platform_window.apply_lawn_edge_layout(role, 0, &[])
++    }
+     /// Read only the role of this actual platform window.
+     pub fn lawn_passive_role_observation(&self) -> Option<LawnPassiveRoleObservation> {
+         self.platform_window.lawn_passive_role_observation()
+@@ -207,6 +284,7 @@
+             && (w > 0. || a.contains(lr))
+             && (h > 0. || a.contains(tb))
+             && match kind {
++                LawnPassiveRoleKind::PlacementOnly => false,
+                 LawnPassiveRoleKind::Panel => a == (Anchor::TOP | lr),
+                 LawnPassiveRoleKind::Dock => [
+                     Anchor::BOTTOM,
+@@ -218,6 +296,42 @@
+                 ]
+                 .contains(&a),
+             }
++    }
++
++    fn edge_shape(options: &WindowOptions, placement: LawnEdgePlacement) -> bool {
++        let WindowKind::LayerShell(layer) = &options.kind else {
++            return false;
++        };
++        let Some(WindowBounds::Windowed(bounds)) = options.window_bounds else {
++            return false;
++        };
++        let a = Anchor::from_bits_retain(placement.edge as u32);
++        let horizontal = matches!(placement.edge, LawnEdge::Top | LawnEdge::Bottom);
++        let opposite = if horizontal {
++            Anchor::LEFT | Anchor::RIGHT
++        } else {
++            Anchor::TOP | Anchor::BOTTOM
++        };
++        let (across, along) = if horizontal {
++            (bounds.size.height.as_f32(), bounds.size.width.as_f32())
++        } else {
++            (bounds.size.width.as_f32(), bounds.size.height.as_f32())
++        };
++        !options.focus
++            && options.show
++            && layer.layer == Layer::Top
++            && layer.keyboard_interactivity == KeyboardInteractivity::None
++            && layer.margin.is_none_or(|m| m == Default::default())
++            && layer.exclusive_zone.is_none_or(|z| z.as_f32() == 0.)
++            && layer.exclusive_edge.is_none()
++            && (layer.anchor == a || layer.anchor == (a | opposite))
++            && (1..=512).contains(&placement.max_thickness)
++            && across.fract() == 0.
++            && (1.0..=placement.max_thickness as f32).contains(&across)
++            && along.is_finite()
++            && along.fract() == 0.
++            && (0.0..i32::MAX as f32).contains(&along)
++            && (along > 0. || layer.anchor.contains(opposite))
+     }
+ 
+     #[cfg(test)]
+@@ -244,6 +358,23 @@
+                 focus: false,
+                 ..Default::default()
+             };
++            // A right-hand shelf with no component association (including the
++            // stretched form) must not depend on any Dock/Panel identity.
++            let mut edge = LawnEdgePlacement {
++                edge: LawnEdge::Right,
++                max_thickness: 100,
++                pointer: true,
++            };
++            assert!(edge_shape(&build(Anchor::RIGHT), edge));
++            assert!(edge_shape(
++                &build(Anchor::RIGHT | Anchor::TOP | Anchor::BOTTOM),
++                edge
++            ));
++            assert!(!edge_shape(&build(Anchor::RIGHT | Anchor::TOP), edge));
++            edge.max_thickness = 99;
++            assert!(!edge_shape(&build(Anchor::RIGHT), edge));
++            edge.max_thickness = 513;
++            assert!(!edge_shape(&build(Anchor::RIGHT), edge));
+             let panel = Anchor::TOP | Anchor::LEFT | Anchor::RIGHT;
+             assert!(passive(&build(panel), LawnPassiveRoleKind::Panel));
+             assert!(!passive(&build(panel), LawnPassiveRoleKind::Dock));
+@@ -276,6 +407,22 @@
+         pub options: WindowOptions,
+     }
+ 
++    /// Native edge root independent of the contents it presents.
++    pub struct LawnEdgeWindow {
++        /// Declarative edge policy; does not authorize data access.
++        pub placement: LawnEdgePlacement,
++        /// Read-only data the caller wants on this root, or None.
++        pub observations: Option<LawnPassiveRoleKind>,
++        /// Exact manager observed on this renderer.
++        pub host: LawnShellHostObservation,
++        /// Original output binding.
++        pub output: WaylandOutputToken,
++        /// Current inventory revision.
++        pub revision: WaylandOutputRevision,
++        /// Nonfocusable LayerShell surface with zero bootstrap reservation.
++        pub options: WindowOptions,
++    }
++
+     impl App {
+         /// Prepare the owner-selected virgin Panel or Dock root and open a passive
+         /// LayerShell window. The closure runs in the actual opening turn so a
+@@ -286,21 +433,62 @@
+             prepare: impl FnOnce(&App) -> Result<LawnPassiveWindow> + 'static,
+             build: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static,
+         ) -> Task<Result<WindowHandle<V>>> {
++            self.open_lawn_scoped_window(move |cx| Ok((prepare(cx)?, None)), build)
++        }
++
++        /// Open one explicitly placed native edge on the current inherited renderer.
++        /// `PlacementOnly` requests no optional data. No legacy fallback is attempted.
++        pub fn open_lawn_edge_surface<V: 'static + Render>(
++            &mut self,
++            prepare: impl FnOnce(&App) -> Result<LawnEdgeWindow> + 'static,
++            build: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static,
++        ) -> Task<Result<WindowHandle<V>>> {
++            self.open_lawn_scoped_window(
++                move |cx| {
++                    let LawnEdgeWindow {
++                        placement,
++                        observations,
++                        host,
++                        output,
++                        revision,
++                        options,
++                    } = prepare(cx)?;
++                    let window = LawnPassiveWindow {
++                        kind: observations.unwrap_or(LawnPassiveRoleKind::PlacementOnly),
++                        host,
++                        output,
++                        revision,
++                        options,
++                    };
++                    Ok((window, Some(placement)))
++                },
++                build,
++            )
++        }
++
++        fn open_lawn_scoped_window<V: 'static + Render>(
++            &mut self,
++            prepare: impl FnOnce(&App) -> Result<(LawnPassiveWindow, Option<LawnEdgePlacement>)>
++            + 'static,
++            build: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static,
++        ) -> Task<Result<WindowHandle<V>>> {
+             if self.quitting {
+                 return Task::ready(Err(anyhow::anyhow!("app is quitting")));
+             }
+             self.spawn(async move |cx: &mut AsyncApp| {
+                 cx.update(|cx| {
+                     ensure!(!cx.quitting, "app is quitting");
++                    let (window, placement) = prepare(cx)?;
+                     let LawnPassiveWindow {
+                         kind,
+                         host,
+                         output,
+                         revision,
+                         mut options,
+-                    } = prepare(cx)?;
++                    } = window;
+                     let request = LawnScopedRoleRequest {
+                         kind,
++                        placement,
+                         host,
+                         output,
+                         revision,
+@@ -313,7 +501,8 @@
+                         "scoped Wayland host or output changed"
+                     );
+                     ensure!(
+-                        passive(&options, kind),
++                        placement
++                            .map_or_else(|| passive(&options, kind), |p| edge_shape(&options, p)),
+                         "passive LayerShell configuration required"
+                     );
+                     let id = cx
+@@ -350,6 +539,7 @@
+         let revision = WaylandOutputRevisionOwner::new();
+         let req = LawnScopedRoleRequest {
+             kind: LawnPassiveRoleKind::Panel,
++            placement: None,
+             host: manager.lawn_shell_host(&conn, LawnShellHostStatus::Current, || true),
+             output: output.token(),
+             revision: revision.revision(),
+@@ -386,6 +576,7 @@
+         let revision = WaylandOutputRevisionOwner::new();
+         let request = LawnScopedRoleRequest {
+             kind: LawnPassiveRoleKind::Panel,
++            placement: None,
+             host,
+             output: output.token(),
+             revision: revision.revision(),
+@@ -409,4 +600,4 @@
+ }
+ 
+ #[cfg(all(any(target_os = "linux", target_os = "freebsd"), feature = "wayland"))]
+-pub use open::LawnPassiveWindow;
++pub use open::{LawnEdgeWindow, LawnPassiveWindow};
+--- a/src/gpui.rs
++++ b/src/gpui.rs
+@@ -165,8 +165,8 @@
+ pub use fast::lawn_geometry_publisher::{LawnGeometryObservation, LawnGeometryPublication, LawnGeometryState, LawnGeometryWatch, PlatformLawnGeometryWatch};
+ pub use fast::lawn_shell_host::{LawnShellHostObservation, LawnShellHostStatus};
+ #[cfg(all(any(target_os="linux", target_os="freebsd"),feature="wayland"))]
+-pub use fast::lawn_passive_role::LawnPassiveWindow;
+-pub use fast::lawn_passive_role::{LawnPassiveRoleKind, LawnPassiveRoleStatus, LawnPassiveRoleObservation, LawnScopedRoleRequest};
++pub use fast::lawn_passive_role::{LawnPassiveWindow,LawnEdgeWindow};
++pub use fast::lawn_passive_role::{LawnEdge, LawnEdgePlacement, LawnPassiveRoleKind, LawnPassiveRoleStatus, LawnPassiveRoleObservation, LawnScopedRoleRequest};
+ 
+ #[doc(hidden)]
+ pub use fast::layer_surface_configure::LayerSurfaceConfigureOwner;
+--- a/src/platform.rs
++++ b/src/platform.rs
+@@ -1386,6 +1386,12 @@
+     fn watch_lawn_panel_menu_v2(&self,_role:&crate::LawnPassiveRoleObservation)->Option<Box<dyn crate::PlatformLawnPanelMenuWatch>>{None}
+     fn watch_lawn_panel_appearance_v2(&self,_role:&crate::LawnPassiveRoleObservation)->Option<Box<dyn crate::PlatformLawnPanelAppearanceWatch>>{None}
+     fn watch_lawn_dock_list(&self,_role:&crate::LawnPassiveRoleObservation)->Option<Box<dyn crate::PlatformLawnDockListWatch>>{None}
++    #[doc(hidden)]
++    fn lawn_edge_data_observation(&self) -> Option<crate::LawnPassiveRoleObservation> { None }
++    #[doc(hidden)]
++    fn suspend_lawn_edge_input(&self, _role:&crate::LawnPassiveRoleObservation) -> bool { false }
++    #[doc(hidden)]
++    fn apply_lawn_edge_layout(&self, _role:&crate::LawnPassiveRoleObservation, _zone:u32, _region:&[Bounds<Pixels>]) -> bool { false }
+     fn lawn_passive_role_observation(&self) -> Option<crate::LawnPassiveRoleObservation> {
+         None
+     }

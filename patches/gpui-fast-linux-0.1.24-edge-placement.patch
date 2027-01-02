@@ -1,0 +1,680 @@
+--- a/src/fast/lawn_shell_host/lawn-shell-role-v1.xml
++++ b/src/fast/lawn_shell_host/lawn-shell-role-v1.xml
+@@ -126,4 +126,44 @@
+       <arg name="id" type="new_id" interface="cutefish_global_menu_v1"/>
+     </request>
+   </interface>
++  <interface name="lawn_shell_surface_factory_v1" version="1">
++    <description summary="placement for verified native Shell roots">
++      Placement and input on this root do not authorize reading window or
++      panel data. Use an explicit current output on the same original host.
++      Multiple independent edge surfaces may coexist.
++    </description>
++    <request name="destroy" type="destructor"/>
++    <request name="prepare_edge_surface">
++      <arg name="id" type="new_id" interface="lawn_shell_edge_surface_v1"/>
++      <arg name="manager" type="object" interface="lawn_shell_role_manager_v1"/>
++      <arg name="root" type="object" interface="wl_surface"/>
++      <arg name="output" type="object" interface="wl_output"/>
++      <arg name="edge" type="uint" summary="one anchor bit: top 1, bottom 2, left 4, right 8"/>
++      <arg name="max_thickness" type="uint" summary="positive upper bound in logical pixels, at most 512"/>
++      <arg name="pointer" type="uint" summary="0 passive or 1 surface-local pointer after acceptance"/>
++    </request>
++  </interface>
++  <interface name="lawn_shell_edge_surface_v1" version="1">
++    <description summary="one non-transferable edge placement">
++      Prepare a virgin root before assigning the native top layer role.
++      Anchor to the stated edge alone or with both perpendicular edges.
++      Set zero margins, keyboard interactivity none and a positive bounded
++      thickness. Bootstrap with zero exclusive zone and empty input region.
++      After accepted, commits may reserve at most the actual visible and
++      specified thickness, and enable pointer input as negotiated. No popup,
++      keyboard, focus, capture, serial-based action or data grant is implied.
++      Invalid or stale mappings are terminal. Optional data observations
++      retain their own exact mapping and lifetime; each kind is unique
++      in the current supervised host, as for the legacy data services.
++    </description>
++    <request name="destroy" type="destructor"/>
++    <request name="get_panel_observations">
++      <arg name="id" type="new_id" interface="lawn_panel_role_v1"/>
++    </request>
++    <request name="get_dock_inventory">
++      <arg name="id" type="new_id" interface="lawn_dock_role_v1"/>
++    </request>
++    <event name="accepted"/>
++    <event name="revoked"/>
++  </interface>
+ </protocol>
+--- a/src/fast/lawn_shell_host/mod.rs
++++ b/src/fast/lawn_shell_host/mod.rs
+@@ -34,6 +34,7 @@
+     status: LawnShellHostStatus,
+     manager: Option<(u32, LawnShellRoleManagerV1)>,
+     geometry: geometry::Slot,
++    edge_factory: passive::edge::FactorySlot,
+     dock_factory: Arc<Mutex<dock_factory::Slot>>,
+     panel_factory: Arc<Mutex<panel_factory::Slot>>,
+ }
+@@ -54,10 +55,21 @@
+             status: LawnShellHostStatus::Awaiting,
+             manager: None,
+             geometry: Default::default(),
++            edge_factory: Default::default(),
+             dock_factory: Default::default(),
+             panel_factory: Default::default(),
+         };
+         globals.contents().with_list(|list| {
++            for g in list
++                .iter()
++                .filter(|g| g.interface == passive::edge::interface())
++            {
++                drop(
++                    state
++                        .edge_factory
++                        .add(globals.registry(), qh, g.name, g.version),
++                );
++            }
+             for global in list.iter().filter(|g| g.interface == geometry::interface()) {
+                 drop(
+                     state
+@@ -150,6 +162,7 @@
+                 .and_then(|mut slot| slot.retire()),
+         );
+         notify.extend(self.retire_panel_factory());
++        notify.extend(self.edge_factory.retire());
+         if let Some((_, manager)) = self.manager.take() {
+             manager.destroy();
+         }
+@@ -199,7 +212,7 @@
+     qh: &QueueHandle<WaylandClientStatePtr>,
+ ) -> bool {
+     let relevant_add = matches!(event, wl_registry::Event::Global { interface, .. }
+-        if interface == LawnShellRoleManagerV1::interface().name || interface == geometry::interface() || interface == dock_factory::interface() || interface == panel_factory::interface());
++        if interface == LawnShellRoleManagerV1::interface().name || interface == geometry::interface() || interface == passive::edge::interface() || interface == dock_factory::interface() || interface == panel_factory::interface());
+     if !relevant_add && !matches!(event, wl_registry::Event::GlobalRemove { .. }) {
+         return false;
+     }
+@@ -215,6 +228,16 @@
+     let panel_removed = matches!(event, wl_registry::Event::GlobalRemove { name }
+         if state.panel_factory.lock().is_ok_and(|slot| slot.removed(*name)));
+     let notify = match event {
++        wl_registry::Event::Global {
++            name,
++            version,
++            interface,
++        } if interface == passive::edge::interface() => {
++            state.edge_factory.add(registry, qh, *name, *version)
++        }
++        wl_registry::Event::GlobalRemove { name } if state.edge_factory.removed(*name) => {
++            state.edge_factory.retire()
++        }
+         wl_registry::Event::Global {
+             name,
+             version,
+--- a/src/fast/lawn_shell_host/panel_sources.rs
++++ b/src/fast/lawn_shell_host/panel_sources.rs
+@@ -176,7 +176,7 @@
+                     return None;
+                 }
+                 let mut owner = self.state.lock().ok()?;
+-                if owner.panel_sources.$slot.is_some() || !owner.scope_current() {
++                if owner.panel_sources.$slot.is_some() || !owner.scope_current() || (owner.native.request.placement().is_some() && owner.data.status != gpui::LawnPassiveRoleStatus::Accepted) {
+                     return None;
+                 }
+                 let Child::Panel(panel) = owner.proxy.as_ref()? else {
+--- /dev/null
++++ b/src/fast/lawn_shell_host/passive/edge.rs
+@@ -0,0 +1,198 @@
++//! A placement is independent of the optional data child on that placement.
++use super::super::wire::{
++    lawn_shell_edge_surface_v1::{self as edge, LawnShellEdgeSurfaceV1},
++    lawn_shell_role_manager_v1::LawnShellRoleManagerV1,
++    lawn_shell_surface_factory_v1::{self as factory, LawnShellSurfaceFactoryV1 as Factory},
++};
++use super::{Child, EventData, Notify, State};
++use crate::linux::WaylandClientStatePtr;
++use anyhow::{Result, ensure};
++use gpui::{LawnEdgePlacement, LawnPassiveRoleKind, LawnPassiveRoleStatus};
++use std::sync::{Arc, Mutex, Weak};
++use wayland_client::{
++    Connection, Dispatch, Proxy, QueueHandle,
++    protocol::{wl_output::WlOutput, wl_registry::WlRegistry, wl_surface::WlSurface},
++};
++
++pub(super) type Edge = LawnShellEdgeSurfaceV1;
++pub(in super::super) fn interface() -> &'static str {
++    Factory::interface().name
++}
++#[derive(Default)]
++pub(in super::super) struct FactorySlot {
++    binding: Option<(u32, Factory)>,
++    retired: bool,
++    roots: Vec<Weak<Mutex<State>>>,
++}
++impl FactorySlot {
++    pub(in super::super) fn add(
++        &mut self,
++        registry: &WlRegistry,
++        qh: &QueueHandle<WaylandClientStatePtr>,
++        name: u32,
++        version: u32,
++    ) -> Vec<futures::channel::oneshot::Sender<()>> {
++        if self.retired {
++            return Vec::new();
++        }
++        if version < 1 || self.binding.as_ref().is_some_and(|(n, _)| *n != name) {
++            return self.retire();
++        }
++        if self.binding.is_none() {
++            self.binding = Some((name, registry.bind(name, 1, qh, ())));
++        }
++        Vec::new()
++    }
++    pub(in super::super) fn removed(&self, name: u32) -> bool {
++        self.binding.as_ref().is_some_and(|(n, _)| *n == name)
++    }
++    pub(in super::super) fn retire(&mut self) -> Vec<futures::channel::oneshot::Sender<()>> {
++        self.retired = true;
++        let mut all = Vec::new();
++        for root in self.roots.drain(..).filter_map(|root| root.upgrade()) {
++            let (notify, readers) = root.lock().unwrap().retire();
++            all.extend(notify);
++            all.extend(readers.into_iter().flatten());
++        }
++        if let Some((_, factory)) = self.binding.take().filter(|(_, f)| f.is_alive()) {
++            factory.destroy();
++        }
++        all
++    }
++    pub(super) fn prepare(
++        &mut self,
++        state: &Arc<Mutex<State>>,
++        manager: &LawnShellRoleManagerV1,
++        root: &WlSurface,
++        output: &WlOutput,
++        p: LawnEdgePlacement,
++        qh: &QueueHandle<WaylandClientStatePtr>,
++        data: EventData,
++    ) -> Result<Edge> {
++        let (_, factory) = self
++            .binding
++            .as_ref()
++            .ok_or_else(|| anyhow::anyhow!("native edge placement unavailable"))?;
++        ensure!(
++            !self.retired
++                && factory.is_alive()
++                && factory.backend().upgrade() == manager.backend().upgrade(),
++            "native edge factory retired"
++        );
++        let edge = factory.prepare_edge_surface(
++            manager,
++            root,
++            output,
++            p.edge as u32,
++            p.max_thickness,
++            u32::from(p.pointer),
++            qh,
++            data,
++        );
++        ensure!(edge.is_alive(), "edge surface could not be prepared");
++        self.roots.retain(|w| w.strong_count() != 0);
++        self.roots.push(Arc::downgrade(state));
++        Ok(edge)
++    }
++}
++impl Dispatch<Factory, ()> for WaylandClientStatePtr {
++    fn event(
++        _: &mut Self,
++        _: &Factory,
++        _: factory::Event,
++        _: &(),
++        _: &Connection,
++        _: &QueueHandle<Self>,
++    ) {
++    }
++}
++impl Dispatch<Edge, EventData> for WaylandClientStatePtr {
++    fn event(
++        _: &mut Self,
++        edge: &Edge,
++        event: edge::Event,
++        data: &EventData,
++        _: &Connection,
++        qh: &QueueHandle<Self>,
++    ) {
++        let Some(state) = data.0.upgrade() else {
++            return;
++        };
++        let mut state = state.lock().unwrap();
++        if state.edge.as_ref() != Some(edge) {
++            return;
++        }
++        let notify: (Notify, Vec<Notify>) = match event {
++            edge::Event::Revoked => state.retire(),
++            edge::Event::Accepted if !state.scope_current() => state.retire(),
++            edge::Event::Accepted
++                if state.native.evidence.status == LawnPassiveRoleStatus::Pending =>
++            {
++                // A child is requested only after this root's own wire acceptance.
++                state.proxy = match state.native.request.kind() {
++                    LawnPassiveRoleKind::PlacementOnly => None,
++                    LawnPassiveRoleKind::Dock => {
++                        Some(Child::Dock(edge.get_dock_inventory(qh, data.clone())))
++                    }
++                    LawnPassiveRoleKind::Panel => {
++                        Some(Child::Panel(edge.get_panel_observations(qh, data.clone())))
++                    }
++                };
++                state.transition(LawnPassiveRoleStatus::Accepted)
++            }
++            edge::Event::Accepted => return,
++        };
++        drop(state);
++        drop(notify);
++    }
++}
++
++/// Conservative integer coverage: never enlarge a fractional visible input rectangle.
++pub(crate) fn clip_regions(
++    regions: &[gpui::Bounds<gpui::Pixels>],
++    w: f32,
++    h: f32,
++) -> Option<Vec<(i32, i32, i32, i32)>> {
++    if !w.is_finite() || !h.is_finite() || w <= 0. || h <= 0. || regions.len() > 1024 {
++        return None;
++    }
++    regions
++        .iter()
++        .map(|rect| {
++            let (x, y, dx, dy) = (
++                rect.origin.x.as_f32(),
++                rect.origin.y.as_f32(),
++                rect.size.width.as_f32(),
++                rect.size.height.as_f32(),
++            );
++            if ![x, y, dx, dy, x + dx, y + dy].iter().all(|v| v.is_finite()) || dx < 0. || dy < 0. {
++                return None;
++            }
++            let (x0, y0, x1, y1) = (
++                x.ceil().clamp(0., w) as i32,
++                y.ceil().clamp(0., h) as i32,
++                (x + dx).floor().clamp(0., w) as i32,
++                (y + dy).floor().clamp(0., h) as i32,
++            );
++            Some((x0, y0, (x1 - x0).max(0), (y1 - y0).max(0)))
++        })
++        .collect()
++}
++#[cfg(test)]
++mod tests {
++    use super::clip_regions;
++    use gpui::{Bounds, point, px, size};
++    #[test]
++    fn proposed_input_is_clipped_inwards_not_extended_over_transparent_cells() {
++        let rect = |x, y, w, h| Bounds::new(point(px(x), px(y)), size(px(w), px(h)));
++        assert_eq!(
++            clip_regions(
++                &[rect(-8., 1.1, 10.5, 20.), rect(99.1, 0., 1., 1.)],
++                100.,
++                12.
++            ),
++            Some(vec![(0, 2, 2, 10), (100, 0, 0, 1)])
++        );
++        assert!(clip_regions(&[rect(0., 0., f32::NAN, 3.)], 100., 10.).is_none());
++    }
++}
+--- a/src/fast/lawn_shell_host/passive.rs
++++ b/src/fast/lawn_shell_host/passive.rs
+@@ -22,6 +22,7 @@
+     protocol::{wl_output::WlOutput, wl_surface::WlSurface},
+ };
+ 
++pub(crate) mod edge;
+ #[path = "panel_sources.rs"]
+ mod panel;
+ #[path = "passive_reads.rs"]
+@@ -76,7 +77,7 @@
+         }
+     }
+ 
+-    fn health(&self) -> impl Fn() -> bool + Send + Sync + 'static + use<> {
++    fn health(&self) -> Box<dyn Fn() -> bool + Send + Sync> {
+         let panel = match self {
+             Self::Panel(role) => Some(role.downgrade()),
+             _ => None,
+@@ -85,10 +86,10 @@
+             Self::Dock(role) => Some(role.downgrade()),
+             _ => None,
+         };
+-        move || {
++        Box::new(move || {
+             panel.as_ref().is_none_or(|role| role.upgrade().is_ok())
+                 && dock.as_ref().is_none_or(|role| role.upgrade().is_ok())
+-        }
++        })
+     }
+ }
+ 
+@@ -113,11 +114,7 @@
+             && self.output.upgrade().is_ok()
+     }
+ 
+-    fn bind_surface(
+-        &mut self,
+-        root: &WlSurface,
+-        surface: WaylandSurfaceObservation,
+-    ) -> Result<()> {
++    fn bind_surface(&mut self, root: &WlSurface, surface: WaylandSurfaceObservation) -> Result<()> {
+         ensure!(
+             self.surface.is_none()
+                 && self.root.upgrade().is_ok_and(|prepared| {
+@@ -135,23 +132,24 @@
+     fn observation(
+         &self,
+         surface: &WaylandSurfaceObservation,
++        evidence: &Evidence,
+         proxy_health: Option<impl Fn() -> bool + Send + Sync + 'static>,
+     ) -> Option<LawnPassiveRoleObservation> {
+         if self.surface.as_ref() != Some(surface) || !surface.is_current() || !self.scope_current()
+         {
+             return None;
+         }
+-        if self.evidence.status != LawnPassiveRoleStatus::Revoked
++        if evidence.status != LawnPassiveRoleStatus::Revoked
+             && !proxy_health.as_ref().is_some_and(|health| health())
+         {
+             return None;
+         }
+         let root = self.root.clone();
+         let output = self.output.clone();
+-        Some(self.evidence.revision.lawn_passive_role(
++        Some(evidence.revision.lawn_passive_role(
+             &self.request,
+             surface,
+-            self.evidence.status,
++            evidence.status,
+             move || {
+                 root.upgrade().is_ok()
+                     && output.upgrade().is_ok()
+@@ -165,7 +163,9 @@
+         root: &wayland_backend::client::ObjectId,
+         output: Option<&wayland_backend::client::ObjectId>,
+     ) -> bool {
+-        self.root.upgrade().is_ok_and(|surface| surface.id() == *root)
++        self.root
++            .upgrade()
++            .is_ok_and(|surface| surface.id() == *root)
+             && output.is_none_or(|id| self.output.upgrade().is_ok_and(|o| o.id() == *id))
+     }
+ 
+@@ -178,6 +178,8 @@
+ struct State {
+     native: NativeRoot,
+     proxy: Option<Child>,
++    edge: Option<edge::Edge>,
++    data: Evidence,
+     reader: Option<reads::Reader>,
+     panel_sources: panel::Slots,
+ }
+@@ -187,21 +189,30 @@
+         self.native.scope_current()
+     }
+ 
+-    fn transition(&mut self, next: LawnPassiveRoleStatus) -> (Notify, [Notify; 3]) {
++    fn transition(&mut self, next: LawnPassiveRoleStatus) -> (Notify, Vec<Notify>) {
+         if next == LawnPassiveRoleStatus::Revoked || !self.scope_current() {
+             return self.retire();
+         }
+-        (self.native.evidence.transition(next), [None, None, None])
+-    }
+-
+-    fn retire(&mut self) -> (Notify, [Notify; 3]) {
++        (self.native.evidence.transition(next), Vec::new())
++    }
++
++    fn retire(&mut self) -> (Notify, Vec<Notify>) {
+         let notify = self.native.retire();
+-        let data = self.reader.take().and_then(|r| r.retire());
++        let (data, slots) = self.retire_data();
++        if let Some(edge) = self.edge.take().filter(Proxy::is_alive) {
++            edge.destroy();
++        }
++        (notify, slots.into_iter().chain([data]).collect())
++    }
++
++    fn retire_data(&mut self) -> (Notify, Vec<Notify>) {
++        let data = self.data.transition(LawnPassiveRoleStatus::Revoked);
++        let reader = self.reader.take().and_then(|r| r.retire());
+         let [status, menu] = self.panel_sources.retire();
+         if let Some(child) = self.proxy.take() {
+             child.destroy();
+         }
+-        (notify, [data, status, menu])
++        (data, vec![reader, status, menu])
+     }
+ }
+ 
+@@ -271,22 +282,38 @@
+             output: output.downgrade(),
+             surface: None,
+         },
++        edge: None,
++        data: Evidence::default(),
+         proxy: None,
+         reader: None,
+         panel_sources: Default::default(),
+     }));
+     let data = EventData(Arc::downgrade(&state));
+-    let child = match request.kind() {
+-        LawnPassiveRoleKind::Panel => {
+-            Child::Panel(manager.prepare_panel_role(root, output, qh, data))
+-        }
+-        LawnPassiveRoleKind::Dock => Child::Dock(manager.prepare_dock_role(root, output, qh, data)),
+-    };
+-    ensure!(
+-        child.is_alive(),
+-        "Could not prepare Lawn passive association"
+-    );
+-    state.lock().unwrap().proxy = Some(child);
++    if let Some(p) = request.placement() {
++        let edge = observer
++            .0
++            .borrow_mut()
++            .edge_factory
++            .prepare(&state, &manager, root, output, p, qh, data)?;
++        state.lock().unwrap().edge = Some(edge);
++    } else {
++        let child = match request.kind() {
++            LawnPassiveRoleKind::Panel => {
++                Child::Panel(manager.prepare_panel_role(root, output, qh, data))
++            }
++            LawnPassiveRoleKind::Dock => {
++                Child::Dock(manager.prepare_dock_role(root, output, qh, data))
++            }
++            LawnPassiveRoleKind::PlacementOnly => {
++                anyhow::bail!("placement requires a native edge factory")
++            }
++        };
++        ensure!(
++            child.is_alive(),
++            "Could not prepare Lawn passive association"
++        );
++        state.lock().unwrap().proxy = Some(child);
++    }
+     Ok(Role {
+         dock_factory: Arc::downgrade(&observer.0.borrow().dock_factory),
+         panel_factory: Arc::downgrade(&observer.0.borrow().panel_factory),
+@@ -302,7 +329,11 @@
+         root: &WlSurface,
+         surface: WaylandSurfaceObservation,
+     ) -> Result<()> {
+-        self.state.lock().unwrap().native.bind_surface(root, surface)
++        self.state
++            .lock()
++            .unwrap()
++            .native
++            .bind_surface(root, surface)
+     }
+ 
+     pub(crate) fn observe(
+@@ -310,9 +341,40 @@
+         surface: &WaylandSurfaceObservation,
+     ) -> Option<LawnPassiveRoleObservation> {
+         let state = self.state.lock().unwrap();
++        state.native.observation(
++            surface,
++            &state.native.evidence,
++            if state.native.request.placement().is_some() {
++                state.edge.as_ref().map(|edge| {
++                    let weak = edge.downgrade();
++                    Box::new(move || weak.upgrade().is_ok()) as Box<dyn Fn() -> bool + Send + Sync>
++                })
++            } else {
++                state.proxy.as_ref().map(Child::health)
++            },
++        )
++    }
++
++    pub(crate) fn placement(&self) -> Option<gpui::LawnEdgePlacement> {
++        self.state.lock().ok()?.native.request.placement()
++    }
++    pub(crate) fn data_observation(
++        &self,
++        surface: &WaylandSurfaceObservation,
++    ) -> Option<LawnPassiveRoleObservation> {
++        let root = self.observe(surface)?;
++        let state = self.state.lock().ok()?;
++        if state.native.request.placement().is_none() {
++            return Some(root);
++        }
+         state
+             .native
+-            .observation(surface, state.proxy.as_ref().map(Child::health))
++            .observation(
++                surface,
++                &state.data,
++                state.proxy.as_ref().map(Child::health),
++            )?
++            .on_accepted_root(&root)
+     }
+ 
+     pub(crate) fn frame_matches(
+@@ -335,7 +397,7 @@
+     /// Called before root destruction. Drop the returned notifier after
+     /// releasing native window/client state borrows.
+     #[must_use]
+-    pub(crate) fn retire(&mut self) -> (Notify, [Notify; 3]) {
++    pub(crate) fn retire(&mut self) -> (Notify, Vec<Notify>) {
+         self.state.lock().unwrap().retire()
+     }
+ }
+@@ -365,10 +427,17 @@
+         if !matches!(state.proxy.as_ref(), Some(Child::Panel(role)) if role == proxy) {
+             return;
+         }
+-        let notify = state.transition(match event {
++        let next = match event {
+             lawn_panel_role_v1::Event::Accepted => LawnPassiveRoleStatus::Accepted,
+             lawn_panel_role_v1::Event::Revoked => LawnPassiveRoleStatus::Revoked,
+-        });
++        };
++        let notify = if state.native.request.placement().is_none() {
++            state.transition(next)
++        } else if next == LawnPassiveRoleStatus::Revoked || !state.scope_current() {
++            state.retire_data()
++        } else {
++            (state.data.transition(next), Vec::new())
++        };
+         drop(state);
+         drop(notify);
+     }
+@@ -390,10 +459,17 @@
+         if !matches!(state.proxy.as_ref(), Some(Child::Dock(role)) if role == proxy) {
+             return;
+         }
+-        let notify = state.transition(match event {
++        let next = match event {
+             lawn_dock_role_v1::Event::Accepted => LawnPassiveRoleStatus::Accepted,
+             lawn_dock_role_v1::Event::Revoked => LawnPassiveRoleStatus::Revoked,
+-        });
++        };
++        let notify = if state.native.request.placement().is_none() {
++            state.transition(next)
++        } else if next == LawnPassiveRoleStatus::Revoked || !state.scope_current() {
++            state.retire_data()
++        } else {
++            (state.data.transition(next), Vec::new())
++        };
+         drop(state);
+         drop(notify);
+     }
+--- a/src/fast/lawn_shell_host/passive_reads.rs
++++ b/src/fast/lawn_shell_host/passive_reads.rs
+@@ -106,7 +106,7 @@
+             return None;
+         }
+         let mut parent = self.state.lock().ok()?;
+-        if parent.reader.is_some() || !parent.scope_current() {
++        if parent.reader.is_some() || !parent.scope_current() || (parent.native.request.placement().is_some() && parent.data.status != gpui::LawnPassiveRoleStatus::Accepted) {
+             return None;
+         }
+         let Child::Panel(native) = parent.proxy.as_ref()? else {
+@@ -358,7 +358,7 @@
+             return None;
+         }
+         let mut parent = self.state.lock().ok()?;
+-        if parent.reader.is_some() || !parent.scope_current() {
++        if parent.reader.is_some() || !parent.scope_current() || (parent.native.request.placement().is_some() && parent.data.status != gpui::LawnPassiveRoleStatus::Accepted) {
+             return None;
+         }
+         let Child::Dock(native) = parent.proxy.as_ref()? else {
+--- a/src/fast/lawn_shell_host/wire.rs
++++ b/src/fast/lawn_shell_host/wire.rs
+@@ -124,6 +124,6 @@
+ use self::__interfaces::{
+     LAWN_DOCK_ROLE_V1_INTERFACE, LAWN_PANEL_ROLE_V1_INTERFACE,
+     LAWN_SHELL_DOCK_TASK_FACTORY_V1_INTERFACE, LAWN_SHELL_PANEL_OBSERVATION_FACTORY_V1_INTERFACE,
+-    LAWN_SHELL_ROLE_MANAGER_V1_INTERFACE,
++    LAWN_SHELL_ROLE_MANAGER_V1_INTERFACE, LAWN_SHELL_SURFACE_FACTORY_V1_INTERFACE, LAWN_SHELL_EDGE_SURFACE_V1_INTERFACE,
+ };
+ wayland_scanner::generate_client_code!("src/fast/lawn_shell_host/lawn-shell-role-v1.xml");
+--- a/src/linux/wayland/window.rs
++++ b/src/linux/wayland/window.rs
+@@ -2182,6 +2182,37 @@
+         let root=self.wayland_surface_observation()?;let s=self.borrow();
+         s.fast_passive_role.as_ref()?.dock_reader(&root,role,&s.globals.qh)
+     }
++    fn lawn_edge_data_observation(&self) -> Option<gpui::LawnPassiveRoleObservation> {
++        let root=self.wayland_surface_observation()?;
++        self.borrow().fast_passive_role.as_ref()?.data_observation(&root)
++    }
++    fn suspend_lawn_edge_input(&self, receipt:&gpui::LawnPassiveRoleObservation) -> bool {
++        if receipt.status()!=Some(gpui::LawnPassiveRoleStatus::Accepted) || self.lawn_passive_role_observation().as_ref()!=Some(receipt) {return false;}
++        let state=self.borrow();
++        if state.fast_passive_role.as_ref().and_then(|r|r.placement()).is_none(){return false;}
++        let region=state.globals.compositor.create_region(&state.globals.qh,());
++        state.surface.set_input_region(Some(&region));
++        region.destroy();
++        crate::fast::wayland_presentation::commit_surface_state(&self.0,state);
++        true
++    }
++    fn apply_lawn_edge_layout(&self, receipt:&gpui::LawnPassiveRoleObservation, zone:u32, regions:&[Bounds<Pixels>]) -> bool {
++        if receipt.status()!=Some(gpui::LawnPassiveRoleStatus::Accepted) || self.lawn_passive_role_observation().as_ref()!=Some(receipt) {return false;}
++        let state=self.borrow();
++        let Some(profile)=state.fast_passive_role.as_ref().and_then(|role|role.placement()) else{return false};
++        let w=state.bounds.size.width.as_f32();
++        let h=state.bounds.size.height.as_f32();
++        let across=if matches!(profile.edge,gpui::LawnEdge::Top|gpui::LawnEdge::Bottom){h}else{w};
++        if zone>profile.max_thickness || zone as f32>across || !w.is_finite() || !h.is_finite() || w<=0. || h<=0. || regions.len()>1024 || (!profile.pointer && !regions.is_empty()){return false;}
++        let Some(rects) = crate::fast::lawn_shell_host::passive::edge::clip_regions(regions, w, h) else {return false;};
++        if !state.surface_state.set_exclusive_zone(zone as i32) {return false;}
++        let region=state.globals.compositor.create_region(&state.globals.qh,());
++        for (x,y,w,h) in rects {if w>0 && h>0 {region.add(x,y,w,h);}}
++        state.surface.set_input_region(Some(&region));
++        region.destroy();
++        crate::fast::wayland_presentation::commit_surface_state(&self.0,state);
++        true
++    }
+     fn lawn_passive_role_observation(&self) -> Option<gpui::LawnPassiveRoleObservation> {
+         let root = self.wayland_surface_observation()?;
+         self.borrow().fast_passive_role.as_ref()?.observe(&root)

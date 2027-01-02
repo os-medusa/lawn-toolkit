@@ -100,6 +100,12 @@ PANEL_OPTIONAL_READERS_CHECKSUMS = {
 }
 
 
+EDGE_PLACEMENT_CHECKSUMS = {
+    "gpui-fast": "5c35dd857efe6b69909c1bc2d59527e9543f6d65bd2cc5357773b83471efdcde",
+    "gpui-fast-linux": "b91448b76600d854595b4d26a36d6cdc32be8d1e026fb00583c767d2fdacf240",
+}
+
+
 def prepare(destination, archives):
     destination = destination.absolute()
     if destination.exists() or destination.is_symlink():
@@ -176,7 +182,8 @@ def prepare(destination, archives):
                                cwd=staging / dirname, input=local, check=True)
             for metadata, expected in (("panel-metadata", PANEL_METADATA_CHECKSUMS),
                                        ("dock-task-metadata", DOCK_TASK_METADATA_CHECKSUMS),
-                                       ("panel-optional-readers", PANEL_OPTIONAL_READERS_CHECKSUMS)):
+                                       ("panel-optional-readers", PANEL_OPTIONAL_READERS_CHECKSUMS),
+                                       ("edge-placement", EDGE_PLACEMENT_CHECKSUMS)):
                 if name in expected:
                     local = (ROOT / "patches" / f"{dirname}-{metadata}.patch").read_bytes()
                     if hashlib.sha256(local).hexdigest() != expected[name]:
