@@ -1,0 +1,143 @@
+--- a/src/fast/presentation.rs
++++ b/src/fast/presentation.rs
+@@ -117,18 +117,75 @@
+     }
+ }
+ 
++/// One actual accepted root scene, presented on its original native output.
++/// It is not an input, placement or service capability.
++#[derive(Clone)]
++pub struct LawnPresentedContent {
++    role: crate::LawnPassiveRoleObservation,
++    content: super::wayland_lifecycle::Lifetime,
++}
++impl LawnPresentedContent {
++    /// The accepted role while this exact submitted content remains current.
++    pub fn role(&self) -> Option<&crate::LawnPassiveRoleObservation> {
++        (self.content.is_current()
++            && self.role.status() == Some(crate::LawnPassiveRoleStatus::Accepted))
++        .then_some(&self.role)
++    }
++    /// Wakes on replacement content or terminal root/output/manager/role loss.
++    pub fn invalidated(&self) -> impl Future<Output = ()> + use<> {
++        let this = self.clone();
++        async move {
++            if this.role().is_none() {
++                return;
++            }
++            let content = this.content.invalidated();
++            let role = this.role.invalidated();
++            futures::pin_mut!(content, role);
++            let _ = futures::future::select(content, role).await;
++        }
++    }
++}
++
+ /// Platform-side completion for exactly one scene. Dropping it cancels all
+ /// observers. Never carry this request over to a later commit after a failed draw.
+ pub struct FramePresentationRequest {
+     surface: PresentationSurface,
+     observers: Vec<oneshot::Sender<FramePresentationOutcome>>,
+     rollback_key: Option<Arc<()>>,
++    lawn: Option<(
++        crate::LawnPassiveRoleObservation,
++        Arc<std::sync::OnceLock<LawnPresentedContent>>,
++    )>,
+ }
+ 
+ impl FramePresentationRequest {
+     /// The exact surface chosen while authoring the scene.
+     pub fn surface(&self) -> &PresentationSurface {
+         &self.surface
++    }
++
++    /// Native seam for matching this authored frame, not presentation evidence.
++    #[doc(hidden)]
++    pub fn lawn_role(&self) -> Option<&crate::LawnPassiveRoleObservation> {
++        self.lawn.as_ref().map(|(r, _)| r)
++    }
++    /// Native seam after matching actual wp_presentation.presented, original
++    /// wl_surface and wl_output, accepted role and current buffer submission.
++    #[doc(hidden)]
++    pub fn lawn_presented(
++        &self,
++        role: &crate::LawnPassiveRoleObservation,
++        content: &crate::WaylandLifetimeOwner,
++    ) {
++        if let Some((expected, slot)) = &self.lawn
++            && expected == role
++            && role.status() == Some(crate::LawnPassiveRoleStatus::Accepted)
++        {
++            let _ = slot.set(LawnPresentedContent {
++                role: role.clone(),
++                content: content.lifetime(),
++            });
++        }
+     }
+ 
+     /// Completes the request once. Only native presentation evidence is positive.
+@@ -157,6 +214,7 @@
+                 surface: surface.clone(),
+                 observers: Vec::new(),
+                 rollback_key: None,
++                lawn: None,
+             })
+             .observers
+             .push(send);
+@@ -209,6 +267,45 @@
+ }
+ 
+ impl crate::Window {
++    /// Observe only this authored frame, on an explicitly matched, accepted root.
++    /// Superseded, discarded, unknown-output and wrong-root feedback yields None.
++    pub fn lawn_role_frame_presentation(
++        &mut self,
++        role: &crate::LawnPassiveRoleObservation,
++    ) -> Result<impl Future<Output = Option<LawnPresentedContent>> + use<>, FramePresentationError>
++    {
++        if role.status() != Some(crate::LawnPassiveRoleStatus::Accepted)
++            || self.lawn_passive_role_observation().as_ref() != Some(role)
++        {
++            return Err(FramePresentationError::Unsupported);
++        }
++        let frame = self.frame_presentation()?;
++        let request = self
++            .next_frame
++            .fast_feedback
++            .0
++            .as_mut()
++            .ok_or(FramePresentationError::NotDrawing)?;
++        let (expected, slot) = request
++            .lawn
++            .get_or_insert_with(|| (role.clone(), Default::default()));
++        if expected != role {
++            return Err(FramePresentationError::Unsupported);
++        }
++        let slot = slot.clone();
++        Ok(async move {
++            if !matches!(
++                frame.await,
++                FramePresentationOutcome::Presented { output: Some(_) }
++            ) {
++                return None;
++            }
++            let content = slot.get()?.clone();
++            content.role()?;
++            Some(content)
++        })
++    }
++
+     /// The window's current native surface incarnation, if feedback is supported.
+     pub fn presentation_surface(&self) -> Option<PresentationSurface> {
+         self.platform_window.presentation_surface()
+--- a/src/gpui.rs
++++ b/src/gpui.rs
+@@ -171,7 +171,7 @@
+ };
+ 
+ pub use fast::presentation::{
+-    FramePresentation, FramePresentationError, FramePresentationOutcome, PresentationSurface,
++    LawnPresentedContent, FramePresentation, FramePresentationError, FramePresentationOutcome, PresentationSurface,
+ };
+ #[doc(hidden)]
+ pub use fast::presentation::{FramePresentationRequest, PresentationSurfaceOwner};

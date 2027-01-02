@@ -1,0 +1,215 @@
+--- a/src/fast/lawn_shell_host/passive.rs
++++ b/src/fast/lawn_shell_host/passive.rs
+@@ -262,6 +262,25 @@
+         ))
+     }
+ 
++    pub(crate) fn frame_matches(
++        &self,
++        role: &LawnPassiveRoleObservation,
++        root: &wayland_backend::client::ObjectId,
++        output: Option<&wayland_backend::client::ObjectId>,
++    ) -> bool {
++        if role.status() != Some(LawnPassiveRoleStatus::Accepted)
++            || self.surface.as_ref() != Some(role.surface())
++            || self.observe(role.surface()).as_ref() != Some(role)
++        {
++            return false;
++        }
++        let Ok(s) = self.state.lock() else {
++            return false;
++        };
++        s.root.upgrade().is_ok_and(|surface| surface.id() == *root)
++            && output.is_none_or(|id| s.output.upgrade().is_ok_and(|o| o.id() == *id))
++    }
++
+     /// Called before root destruction. Drop the returned notifier after
+     /// releasing native window/client state borrows.
+     #[must_use]
+--- a/src/fast/wayland_presentation/mod.rs
++++ b/src/fast/wayland_presentation/mod.rs
+@@ -41,6 +41,16 @@
+ pub(crate) struct SurfaceFeedback {
+     owner: PresentationSurfaceOwner,
+     frames: pending::Pending<FramePresentationRequest, ObjectId>,
++    // Only explicitly watched accepted-root content gets a native stamp.
++    scoped: pending::CurrentContent<gpui::WaylandLifetimeOwner>,
++}
++
++impl SurfaceFeedback {
++    // Mark this receipt stale before the next submission. Only its Waker
++    // is deferred until the native RefCell borrow has been released.
++    fn retire_scoped(&mut self) -> Option<futures::channel::oneshot::Sender<()>> {
++        self.scoped.take()?.retire()
++    }
+ }
+ 
+ pub(crate) fn surface_feedback(globals: &Globals) -> Option<SurfaceFeedback> {
+@@ -114,13 +124,27 @@
+     // Keep all deferred wakeups outside the window's RefCell borrow.
+     let mut cancelled = None;
+     let mut unavailable = None;
++    let mut retired_content = None;
+     let mut window_state = window.borrow_mut();
+     let state = &mut *window_state;
++    let tracked = request
++        .as_ref()
++        .and_then(|r| r.lawn_role())
++        .is_some_and(|role| {
++            state
++                .fast_passive_role
++                .as_ref()
++                .is_some_and(|p| p.frame_matches(role, &state.surface.id(), None))
++        });
+     let Some(renderer) = &mut state.renderer else {
+         return;
+     };
+ 
+     if renderer.device_lost() {
++        let retired = state
++            .fast_feedback
++            .as_mut()
++            .and_then(SurfaceFeedback::retire_scoped);
+         let cancelled = state
+             .fast_feedback
+             .as_mut()
+@@ -148,6 +172,7 @@
+ 
+         state.redraw_requested = true;
+         drop(window_state);
++        drop(retired);
+         drop(cancelled);
+         return;
+     }
+@@ -176,6 +201,7 @@
+             unavailable = request.take();
+             return;
+         };
++        retired_content = feedback.retire_scoped();
+         cancelled = feedback.frames.before_commit();
+         if let Some(ticket) = request.take() {
+             if !supports_feedback {
+@@ -185,6 +211,9 @@
+             } else {
+                 match feedback.frames.arm(ticket, fresh_callback) {
+                     Ok(submission) => {
++                        if tracked {
++                            feedback.scoped.arm(submission, Default::default());
++                        }
+                         presentation.0.feedback(
+                             surface,
+                             &globals.qh,
+@@ -202,6 +231,16 @@
+     if frame_callback.is_none() {
+         *frame_callback = Some(surface.frame(&globals.qh, surface.id()));
+     }
++    // A failed renderer submission cannot produce positive scoped evidence,
++    // even if a feedback object was armed before the renderer returned.
++    let failed_content = if submitted {
++        None
++    } else {
++        state
++            .fast_feedback
++            .as_mut()
++            .and_then(SurfaceFeedback::retire_scoped)
++    };
+     if submitted {
+         state.presentation = PresentationState::Presented;
+         window.0.frame_loop.set(FrameLoop::AwaitingCallback);
+@@ -214,6 +253,8 @@
+         state.redraw_requested = true;
+     }
+     drop(window_state);
++    drop(retired_content);
++    drop(failed_content);
+     drop(cancelled);
+     if let Some(ticket) = unavailable {
+         ticket.complete(gpui::FramePresentationOutcome::Unavailable);
+@@ -259,9 +300,21 @@
+             _ => return,
+         };
+         if let Some((request, output)) = take_feedback(&window, tag.submission) {
+-            let output = output
+-                .filter(|id| state.outputs.contains_key(id))
+-                .map(|id| gpui::DisplayId::new(id.protocol_id() as u64));
++            let output = output.filter(|id| state.outputs.contains_key(id));
++            if presented && let (Some(id), Some(role)) = (output.as_ref(), request.lawn_role()) {
++                let w = window.state.borrow();
++                if w.fast_passive_role
++                    .as_ref()
++                    .is_some_and(|p| p.frame_matches(role, &tag.surface, Some(id)))
++                    && let Some(life) = w
++                        .fast_feedback
++                        .as_ref()
++                        .and_then(|f| f.scoped.get(tag.submission))
++                {
++                    request.lawn_presented(role, life);
++                }
++            }
++            let output = output.map(|id| gpui::DisplayId::new(id.protocol_id() as u64));
+             drop(state);
+             request.complete(if presented {
+                 gpui::FramePresentationOutcome::Presented { output }
+--- a/src/fast/wayland_presentation/pending.rs
++++ b/src/fast/wayland_presentation/pending.rs
+@@ -8,6 +8,30 @@
+     next: u64,
+     entries: HashMap<u64, Entry<R, Id>>,
+     ambiguous: Option<(u64, Option<Id>)>,
++}
++
++// Separate from the ordinary multi-frame queue: an out-of-order feedback for
++// older content must never certify the currently applied Shell role scene.
++pub(crate) struct CurrentContent<L>(Option<(u64, L)>);
++impl<L> Default for CurrentContent<L> {
++    fn default() -> Self {
++        Self(None)
++    }
++}
++impl<L> CurrentContent<L> {
++    pub(crate) fn take(&mut self) -> Option<L> {
++        self.0.take().map(|(_, l)| l)
++    }
++    pub(crate) fn arm(&mut self, submission: u64, owner: L) {
++        debug_assert!(self.0.is_none());
++        self.0 = Some((submission, owner));
++    }
++    pub(crate) fn get(&self, submission: u64) -> Option<&L> {
++        self.0
++            .as_ref()
++            .filter(|(id, _)| *id == submission)
++            .map(|(_, owner)| owner)
++    }
+ }
+ 
+ struct Entry<R, Id> {
+@@ -104,6 +128,29 @@
+ mod tests {
+     use super::{MAX_FEEDBACK, Pending};
+ 
++    #[test]
++    fn later_content_and_unknown_or_conflicting_outputs_cannot_confirm_a_scoped_frame() {
++        let mut current = super::CurrentContent::default();
++        let mut queue = Pending::default();
++        let a = queue.arm("A", Some(1usize)).unwrap();
++        current.arm(a, "first");
++        queue.callback_done(&1);
++        queue.sync_output(a, Some(7));
++        // Same role, different submitted buffer, earlier Present event still outstanding.
++        assert_eq!(current.take(), Some("first"));
++        assert!(queue.before_commit().is_none());
++        let b = queue.arm("B", Some(2)).unwrap();
++        current.arm(b, "second");
++        assert_eq!(queue.finish(a), Some(("A", Some(7))));
++        assert_eq!(current.get(a), None);
++        queue.sync_output(b, Some(7));
++        queue.sync_output(b, Some(9));
++        assert_eq!(queue.finish(b), Some(("B", None)));
++        assert_eq!(current.get(b), Some(&"second"));
++        // An unobserved next scene also retires this owner.
++        let _ = current.take();
++        assert!(current.get(b).is_none());
++    }
+     #[test]
+     fn out_of_order_terminal_events_take_only_their_own_submission() {
+         let mut p = Pending::default();

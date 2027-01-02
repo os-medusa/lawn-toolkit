@@ -76,6 +76,12 @@ ACCEPTED_READERS_CHECKSUMS = {
 }
 
 
+SCOPED_FRAME_CHECKSUMS = {
+    "gpui-fast": "95e342e6a752c20fedc3b1f708e51e1497a6f9d4dbadc3c4e0370133de42be24",
+    "gpui-fast-linux": "79be3400916b6a475d35e67d00b1c9709e21000c4be2327d70a417c08d4279e5",
+}
+
+
 def prepare(destination, archives):
     destination = destination.absolute()
     if destination.exists() or destination.is_symlink():
@@ -142,6 +148,12 @@ def prepare(destination, archives):
                 local = (ROOT / "patches" / f"{dirname}-accepted-readers.patch").read_bytes()
                 if hashlib.sha256(local).hexdigest() != ACCEPTED_READERS_CHECKSUMS[name]:
                     raise ValueError(f"unexpected accepted readers patch checksum: {name} {VERSION}")
+                subprocess.run(["patch", "--batch", "--forward", "--fuzz=0", "-p1"],
+                               cwd=staging / dirname, input=local, check=True)
+            if name in SCOPED_FRAME_CHECKSUMS:
+                local = (ROOT / "patches" / f"{dirname}-scoped-frame.patch").read_bytes()
+                if hashlib.sha256(local).hexdigest() != SCOPED_FRAME_CHECKSUMS[name]:
+                    raise ValueError(f"unexpected scoped frame patch checksum: {name} {VERSION}")
                 subprocess.run(["patch", "--batch", "--forward", "--fuzz=0", "-p1"],
                                cwd=staging / dirname, input=local, check=True)
             path = json.dumps(str(destination / dirname), ensure_ascii=False)
