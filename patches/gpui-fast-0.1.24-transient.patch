@@ -1,0 +1,120 @@
+diff --git a/src/fast/lawn_transient.rs b/src/fast/lawn_transient.rs
+new file mode 100644
+index 0000000..4f9b387
+--- /dev/null
++++ b/src/fast/lawn_transient.rs
+@@ -0,0 +1,69 @@
++//! Compositor-issued requests for one transient on the supervised renderer.
++//! Observing a request does not confer access to any other native window.
++use crate::{App, LawnShellHostObservation, LawnShellHostStatus, Window};
++use futures::channel::oneshot;
++use std::{any::Any, rc::Rc};
++
++#[doc(hidden)]
++pub trait PlatformLawnTransientWatch: Any {
++    fn as_any(&self) -> &dyn Any;
++    fn observation(&self) -> Option<(u64, Option<u32>)>;
++    fn changed(&self, after: u64) -> oneshot::Receiver<()>;
++    fn close(&self, serial: u32);
++    fn retire(&self);
++}
++/// One observer on the live render queue. Retain for the lifetime of the host.
++#[derive(Clone)]
++pub struct LawnTransientWatch {
++    native: Rc<dyn PlatformLawnTransientWatch>,
++    host: LawnShellHostObservation,
++}
++impl LawnTransientWatch {
++    /// Current revision and optional compositor-issued show serial.
++    pub fn observation(&self) -> Option<(u64, Option<u32>)> {
++        if self.host.status() != Some(LawnShellHostStatus::Current) {
++            return None;
++        }
++        self.native.observation()
++    }
++    /// Wakes on a distinct observation or host retirement. Re-read afterward.
++    pub async fn changed(&self, after: u64) {
++        let _ = futures::future::select(
++            self.native.changed(after),
++            Box::pin(self.host.invalidated()),
++        )
++        .await;
++    }
++    /// Associate only the exact unmapped XDG root on this render connection.
++    pub fn associate(&self, serial: u32, window: &Window) -> bool {
++        self.observation().is_some_and(|(_, s)| s == Some(serial))
++            && window
++                .platform_window
++                .claim_lawn_transient(self.native.as_ref(), serial)
++    }
++    /// Stop observing now, including if a delayed draw still retains a clone.
++    pub fn retire(&self) {
++        self.native.retire()
++    }
++    /// Voluntary close, scoped to one outstanding compositor request.
++    pub fn close(&self, serial: u32) {
++        self.native.close(serial)
++    }
++}
++impl App {
++    /// Observe requests without creating a second client or invoking a provider.
++    pub fn watch_lawn_transient(
++        &self,
++        host: &LawnShellHostObservation,
++    ) -> Option<LawnTransientWatch> {
++        if host.status() != Some(LawnShellHostStatus::Current)
++            || self.lawn_shell_host_observation().as_ref() != Some(host)
++        {
++            return None;
++        }
++        Some(LawnTransientWatch {
++            native: Rc::from(self.platform.watch_lawn_transient(host)?),
++            host: host.clone(),
++        })
++    }
++}
+diff --git a/src/fast/mod.rs b/src/fast/mod.rs
+index dd47418..5886d02 100644
+--- a/src/fast/mod.rs
++++ b/src/fast/mod.rs
+@@ -34,6 +34,7 @@ pub(crate) mod interactivity;
+ pub(crate) mod lawn_display_instance;
+ pub(crate) mod lawn_shell_host;
+ pub(crate) mod lawn_geometry_publisher;
++pub(crate) mod lawn_transient;
+ pub(crate) mod lawn_role_data;
+ pub(crate) mod lawn_passive_role;
+ pub(crate) mod layer_surface_configure;
+diff --git a/src/gpui.rs b/src/gpui.rs
+index 3a8eb50..d0a9d0a 100644
+--- a/src/gpui.rs
++++ b/src/gpui.rs
+@@ -162,6 +162,7 @@ pub use fast::lawn_role_data::{
+     LawnPanelMenuWatch,LawnPanelMenuObservation,LawnPanelMenuState,PlatformLawnPanelMenuWatch
+ };
+ pub use fast::lawn_role_data::{LawnPanelAppearanceWatch,LawnPanelAppearanceObservation,LawnPanelAppearanceState,LawnPanelPaint,PlatformLawnPanelAppearanceWatch,LawnDockListWatch,LawnDockListObservation,LawnDockListState,LawnDockTaskMetadata,LawnObservedToplevel,PlatformLawnDockListWatch};
++pub use fast::lawn_transient::{LawnTransientWatch,PlatformLawnTransientWatch};
+ pub use fast::lawn_geometry_publisher::{LawnGeometryObservation, LawnGeometryPublication, LawnGeometryState, LawnGeometryWatch, PlatformLawnGeometryWatch};
+ pub use fast::lawn_shell_host::{LawnShellHostObservation, LawnShellHostStatus};
+ #[cfg(all(any(target_os="linux", target_os="freebsd"),feature="wayland"))]
+diff --git a/src/platform.rs b/src/platform.rs
+index 4d9c8dd..bf982f6 100644
+--- a/src/platform.rs
++++ b/src/platform.rs
+@@ -395,6 +395,7 @@ pub trait Platform: 'static {
+         None
+     }
+     /// Observe the existing scoped geometry companion on this renderer.
++    fn watch_lawn_transient(&self, _host:&crate::LawnShellHostObservation)->Option<Box<dyn crate::PlatformLawnTransientWatch>> { None }
+     fn watch_lawn_geometry(&self, _host: &crate::LawnShellHostObservation) -> Option<Box<dyn crate::PlatformLawnGeometryWatch>> {
+         None
+     }
+@@ -1249,6 +1250,8 @@ pub enum TextInputStateChange {
+ 
+ #[expect(missing_docs)]
+ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
++    #[doc(hidden)]
++    fn claim_lawn_transient(&self, _watch:&dyn crate::PlatformLawnTransientWatch,_serial:u32)->bool {false}
+     fn bounds(&self) -> Bounds<Pixels>;
+     fn is_maximized(&self) -> bool;
+     fn window_bounds(&self) -> WindowBounds;

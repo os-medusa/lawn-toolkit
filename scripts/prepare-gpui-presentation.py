@@ -106,6 +106,9 @@ EDGE_PLACEMENT_CHECKSUMS = {
 }
 
 
+TRANSIENT_CHECKSUMS = {'gpui-fast': '8b98f5c31f56f2bbb41401e1829ab1417ba805e6de5106d73424c21b120083c4', 'gpui-fast-linux': '2adb6a77bbe66537f9656a9f95e7b897bfa3fc4c637a3273eb75a8eee19ad9e7'}
+
+
 def prepare(destination, archives):
     destination = destination.absolute()
     if destination.exists() or destination.is_symlink():
@@ -183,7 +186,8 @@ def prepare(destination, archives):
             for metadata, expected in (("panel-metadata", PANEL_METADATA_CHECKSUMS),
                                        ("dock-task-metadata", DOCK_TASK_METADATA_CHECKSUMS),
                                        ("panel-optional-readers", PANEL_OPTIONAL_READERS_CHECKSUMS),
-                                       ("edge-placement", EDGE_PLACEMENT_CHECKSUMS)):
+                                       ("edge-placement", EDGE_PLACEMENT_CHECKSUMS),
+                                       ("transient", TRANSIENT_CHECKSUMS)):
                 if name in expected:
                     local = (ROOT / "patches" / f"{dirname}-{metadata}.patch").read_bytes()
                     if hashlib.sha256(local).hexdigest() != expected[name]:

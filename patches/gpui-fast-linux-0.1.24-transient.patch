@@ -1,0 +1,428 @@
+diff --git a/src/fast/lawn_shell_host/lawn-shell-transient-v1.xml b/src/fast/lawn_shell_host/lawn-shell-transient-v1.xml
+new file mode 100644
+index 0000000..c5ffcc4
+--- /dev/null
++++ b/src/fast/lawn_shell_host/lawn-shell-transient-v1.xml
+@@ -0,0 +1,40 @@
++<?xml version="1.0" encoding="utf-8"?>
++<protocol name="lawn_shell_transient_v1">
++  <copyright>SPDX-License-Identifier: BSD-3-Clause</copyright>
++  <interface name="lawn_shell_transient_factory_v1" version="1">
++    <description summary="session-owned transient request stream">
++      Restricted to the verified native Shell connection. Subscribing neither
++      opens a window nor grants input. A new manager cannot inherit old intent.
++    </description>
++    <request name="destroy" type="destructor"/>
++    <request name="observe">
++      <arg name="id" type="new_id" interface="lawn_shell_transient_stream_v1"/>
++      <arg name="manager" type="object" interface="lawn_shell_role_manager_v1"/>
++    </request>
++  </interface>
++  <interface name="lawn_shell_transient_stream_v1" version="1">
++    <request name="destroy" type="destructor"/>
++    <request name="associate">
++      <description summary="claim a user-initiated transient once">
++        Bind only the outstanding show to this exact same-client, empty XDG
++        toplevel. Its normal map and configure still apply; it neither
++        reserves work area nor acquires another surface's input.
++      </description>
++      <arg name="serial" type="uint"/>
++      <arg name="toplevel" type="object" interface="xdg_toplevel"/>
++    </request>
++    <request name="closed">
++      <arg name="serial" type="uint"/>
++    </request>
++    <event name="show_launcher">
++      <description summary="open the in-process selected Launcher view"/>
++      <arg name="serial" type="uint"/>
++    </event>
++    <event name="dismiss">
++      <arg name="serial" type="uint"/>
++    </event>
++    <event name="unavailable">
++      <description summary="terminal; forget outstanding requests and close this view"/>
++    </event>
++  </interface>
++</protocol>
+diff --git a/src/fast/lawn_shell_host/mod.rs b/src/fast/lawn_shell_host/mod.rs
+index 635e905..0cd911e 100644
+--- a/src/fast/lawn_shell_host/mod.rs
++++ b/src/fast/lawn_shell_host/mod.rs
+@@ -6,6 +6,8 @@
+ mod dock_factory;
+ pub(crate) mod geometry;
+ mod geometry_wire;
++pub(crate) mod transient;
++mod transient_wire;
+ mod panel_factory;
+ pub(crate) mod passive;
+ mod wire;
+@@ -35,6 +37,7 @@ struct State {
+     manager: Option<(u32, LawnShellRoleManagerV1)>,
+     geometry: geometry::Slot,
+     edge_factory: passive::edge::FactorySlot,
++    transient:transient::Slot,
+     dock_factory: Arc<Mutex<dock_factory::Slot>>,
+     panel_factory: Arc<Mutex<panel_factory::Slot>>,
+ }
+@@ -56,6 +59,7 @@ impl Observer {
+             manager: None,
+             geometry: Default::default(),
+             edge_factory: Default::default(),
++            transient: Default::default(),
+             dock_factory: Default::default(),
+             panel_factory: Default::default(),
+         };
+@@ -70,6 +74,9 @@ impl Observer {
+                         .add(globals.registry(), qh, g.name, g.version),
+                 );
+             }
++            for global in list.iter().filter(|g|g.interface==transient::interface()){
++                drop(state.transient.add(globals.registry(),global.name,global.version));
++            }
+             for global in list.iter().filter(|g| g.interface == geometry::interface()) {
+                 drop(
+                     state
+@@ -161,6 +168,7 @@ impl State {
+                 .ok()
+                 .and_then(|mut slot| slot.retire()),
+         );
++        notify.extend(self.transient.retire());
+         notify.extend(self.retire_panel_factory());
+         notify.extend(self.edge_factory.retire());
+         if let Some((_, manager)) = self.manager.take() {
+@@ -212,7 +220,7 @@ pub(crate) fn registry_event(
+     qh: &QueueHandle<WaylandClientStatePtr>,
+ ) -> bool {
+     let relevant_add = matches!(event, wl_registry::Event::Global { interface, .. }
+-        if interface == LawnShellRoleManagerV1::interface().name || interface == geometry::interface() || interface == passive::edge::interface() || interface == dock_factory::interface() || interface == panel_factory::interface());
++        if interface == LawnShellRoleManagerV1::interface().name || interface == transient::interface() || interface == geometry::interface() || interface == passive::edge::interface() || interface == dock_factory::interface() || interface == panel_factory::interface());
+     if !relevant_add && !matches!(event, wl_registry::Event::GlobalRemove { .. }) {
+         return false;
+     }
+@@ -228,6 +236,8 @@ pub(crate) fn registry_event(
+     let panel_removed = matches!(event, wl_registry::Event::GlobalRemove { name }
+         if state.panel_factory.lock().is_ok_and(|slot| slot.removed(*name)));
+     let notify = match event {
++        wl_registry::Event::Global{name,version,interface} if interface==transient::interface()=>state.transient.add(registry,*name,*version).into_iter().collect(),
++        wl_registry::Event::GlobalRemove{name} if state.transient.removed(*name)=>state.transient.retire().into_iter().collect(),
+         wl_registry::Event::Global {
+             name,
+             version,
+diff --git a/src/fast/lawn_shell_host/transient.rs b/src/fast/lawn_shell_host/transient.rs
+new file mode 100644
+index 0000000..eda4ea9
+--- /dev/null
++++ b/src/fast/lawn_shell_host/transient.rs
+@@ -0,0 +1,255 @@
++//! Scoped transient requests from the original current manager. The registry
++//! only records an advertisement. An explicit request is required to bind.
++use super::{
++    transient_wire::{
++        lawn_shell_transient_factory_v1 as observer, lawn_shell_transient_stream_v1 as publisher,
++    },
++    wire::lawn_shell_role_manager_v1::LawnShellRoleManagerV1,
++};
++use crate::linux::{DisplayConnection, WaylandClientStatePtr};
++use gpui::{LawnShellHostObservation, LawnShellHostStatus, PlatformLawnTransientWatch};
++use std::sync::{Arc, Mutex, Weak};
++use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, protocol::wl_registry::WlRegistry};
++
++pub(super) type Notify = Option<futures::channel::oneshot::Sender<()>>;
++type Factory = observer::LawnShellTransientFactoryV1;
++type Child = publisher::LawnShellTransientStreamV1;
++
++pub(super) fn interface() -> &'static str {
++    Factory::interface().name
++}
++
++#[derive(Default)]
++pub(super) struct Slot {
++    source: Option<(u32, WlRegistry)>,
++    retired: bool,
++    active: Weak<Mutex<State>>,
++}
++
++impl Slot {
++    pub(super) fn add(&mut self, registry: &WlRegistry, name: u32, version: u32) -> Notify {
++        if self.retired {
++            return None;
++        }
++        if version == 0 || self.source.as_ref().is_some_and(|(old, _)| *old != name) {
++            return self.retire();
++        }
++        self.source = Some((name, registry.clone()));
++        None
++    }
++    pub(super) fn removed(&self, name: u32) -> bool {
++        self.source.as_ref().is_some_and(|(old, _)| *old == name)
++    }
++    pub(super) fn retire(&mut self) -> Notify {
++        self.retired = true;
++        self.source = None;
++        self.active.upgrade()?.lock().ok()?.withdraw()
++    }
++    fn open(
++        &mut self,
++        host: &LawnShellHostObservation,
++        manager: &LawnShellRoleManagerV1,
++        qh: &QueueHandle<WaylandClientStatePtr>,
++    ) -> Option<Box<dyn PlatformLawnTransientWatch>> {
++        if self.retired
++            || self
++                .active
++                .upgrade()
++                .is_some_and(|s| s.lock().map_or(true, |s| s.child.is_some()))
++            || !manager.is_alive()
++        {
++            return None;
++        }
++        let (name, registry) = self.source.as_ref()?;
++        if !registry.is_alive()
++            || registry.backend().upgrade().as_ref() != Some(&manager.backend().upgrade()?)
++        {
++            return None;
++        }
++        let state = Arc::new(Mutex::new(State {
++            host: host.clone(),
++            revision: 0,
++            last_serial: 0,
++            active: None,
++            claimed: false,
++            waiter: None,
++            factory: None,
++            child: None,
++        }));
++        let weak = Arc::downgrade(&state);
++        let factory: Factory = registry.bind(*name, 1, qh, ());
++        let child = factory.observe(manager, qh, weak.clone());
++        {
++            let mut inner = state.lock().ok()?;
++            inner.child = Some(child);
++            inner.factory = Some(factory);
++        }
++        self.active = weak;
++        Some(Box::new(Watch(state)))
++    }
++}
++
++pub(crate) fn open(
++    connection: &DisplayConnection,
++    host: &LawnShellHostObservation,
++) -> Option<Box<dyn PlatformLawnTransientWatch>> {
++    let DisplayConnection::Wayland(connection) = connection else {
++        return None;
++    };
++    let observer = connection.3.as_ref()?;
++    let mut s = observer.0.borrow_mut();
++    let manager = s.manager.as_ref()?.1.clone();
++    let weak = manager.downgrade();
++    let current = s
++        .revision
++        .lawn_shell_host(&connection.1, s.status, move || weak.upgrade().is_ok());
++    if &current != host
++        || current.status() != Some(LawnShellHostStatus::Current)
++        || host.status() != Some(LawnShellHostStatus::Current)
++    {
++        return None;
++    }
++    let qh = connection.0.try_borrow().ok()?.globals.qh.clone();
++    s.transient.open(host, &manager, &qh)
++}
++
++struct State {
++    host: LawnShellHostObservation,
++    revision: u64,
++    last_serial: u32,
++    active: Option<u32>,
++    claimed: bool,
++    waiter: Notify,
++    factory: Option<Factory>,
++    child: Option<Child>,
++}
++impl State {
++    fn withdraw(&mut self) -> Notify {
++        self.active = None;
++        if let Some(ch) = self.child.take().filter(|c| c.is_alive()) {
++            ch.destroy();
++        }
++        if let Some(f) = self.factory.take().filter(|c| c.is_alive()) {
++            f.destroy();
++        }
++        self.waiter.take()
++    }
++    fn live(&self) -> bool {
++        self.host.status() == Some(LawnShellHostStatus::Current)
++            && self.child.as_ref().is_some_and(Proxy::is_alive)
++    }
++    fn change(&mut self, active: Option<u32>) -> Notify {
++        self.active = active;
++        self.claimed = false;
++        let Some(rev) = self.revision.checked_add(1) else {
++            return self.withdraw();
++        };
++        self.revision = rev;
++        self.waiter.take()
++    }
++}
++struct Watch(Arc<Mutex<State>>);
++impl Drop for Watch {
++    fn drop(&mut self) {
++        drop(self.0.lock().ok().and_then(|mut s| s.withdraw()))
++    }
++}
++impl PlatformLawnTransientWatch for Watch {
++    fn retire(&self) {
++        drop(self.0.lock().ok().and_then(|mut s| s.withdraw()));
++    }
++    fn as_any(&self) -> &dyn std::any::Any {
++        self
++    }
++    fn observation(&self) -> Option<(u64, Option<u32>)> {
++        let s = self.0.lock().ok()?;
++        s.live().then_some((s.revision, s.active))
++    }
++    fn changed(&self, after: u64) -> futures::channel::oneshot::Receiver<()> {
++        let (tx, rx) = futures::channel::oneshot::channel();
++        if let Ok(mut s) = self.0.lock()
++            && s.live()
++            && s.revision == after
++        {
++            s.waiter = Some(tx);
++        }
++        rx
++    }
++    fn close(&self, serial: u32) {
++        let notify = self.0.lock().ok().and_then(|mut s| {
++            if !s.live() || s.active != Some(serial) {
++                return None;
++            }
++            s.child.as_ref()?.closed(serial);
++            s.change(None)
++        });
++        drop(notify);
++    }
++}
++pub(crate) fn associate(
++    watch: &dyn PlatformLawnTransientWatch,
++    serial: u32,
++    top: &wayland_protocols::xdg::shell::client::xdg_toplevel::XdgToplevel,
++) -> bool {
++    let Some(watch) = watch.as_any().downcast_ref::<Watch>() else {
++        return false;
++    };
++    let Ok(mut s) = watch.0.lock() else {
++        return false;
++    };
++    if s.claimed || !s.live() || s.active != Some(serial) || !top.is_alive() {
++        return false;
++    }
++    let Some(child) = s.child.as_ref() else {
++        return false;
++    };
++    if top
++        .backend()
++        .upgrade()
++        .is_none_or(|b| child.backend().upgrade().as_ref() != Some(&b))
++    {
++        return false;
++    }
++    child.associate(serial, top);
++    s.claimed = true;
++    true
++}
++impl Dispatch<Factory, ()> for WaylandClientStatePtr {
++    fn event(
++        _: &mut Self,
++        _: &Factory,
++        event: observer::Event,
++        _: &(),
++        _: &Connection,
++        _: &QueueHandle<Self>,
++    ) {
++        match event {}
++    }
++}
++impl Dispatch<Child, Weak<Mutex<State>>> for WaylandClientStatePtr {
++    fn event(
++        _: &mut Self,
++        proxy: &Child,
++        event: publisher::Event,
++        weak: &Weak<Mutex<State>>,
++        _: &Connection,
++        _: &QueueHandle<Self>,
++    ) {
++        let Some(s) = weak.upgrade() else { return };
++        let Ok(mut s) = s.lock() else { return };
++        if s.child.as_ref() != Some(proxy) {
++            return;
++        }
++        let notify = match event {
++            publisher::Event::ShowLauncher { serial } if serial > s.last_serial && s.live() => {
++                s.last_serial = serial;
++                s.change(Some(serial))
++            }
++            publisher::Event::Dismiss { serial } if s.active == Some(serial) => s.change(None),
++            publisher::Event::Dismiss { .. } => None,
++            _ => s.withdraw(),
++        };
++        drop(s);
++        drop(notify)
++    }
++}
+diff --git a/src/fast/lawn_shell_host/transient_wire.rs b/src/fast/lawn_shell_host/transient_wire.rs
+new file mode 100644
+index 0000000..92cb702
+--- /dev/null
++++ b/src/fast/lawn_shell_host/transient_wire.rs
+@@ -0,0 +1,21 @@
++#![allow(
++    dead_code,
++    unused_imports,
++    non_camel_case_types,
++    non_upper_case_globals,
++    non_snake_case,
++    unused_unsafe,
++    unused_variables,
++    missing_docs,
++    clippy::all
++)]
++use super::wire::lawn_shell_role_manager_v1;
++use wayland_client;
++use wayland_protocols::xdg::shell::client::xdg_toplevel;
++pub mod __interfaces {
++    use super::super::wire::__interfaces::*;
++    use wayland_protocols::xdg::shell::client::__interfaces::*;
++    wayland_scanner::generate_interfaces!("src/fast/lawn_shell_host/lawn-shell-transient-v1.xml");
++}
++use self::__interfaces::*;
++wayland_scanner::generate_client_code!("src/fast/lawn_shell_host/lawn-shell-transient-v1.xml");
+diff --git a/src/linux/platform.rs b/src/linux/platform.rs
+index c316482..db6fb5c 100644
+--- a/src/linux/platform.rs
++++ b/src/linux/platform.rs
+@@ -803,6 +803,10 @@ impl Platform for LinuxPlatform {
+         crate::fast::lawn_display_instance::snapshot(&self.connection.borrow())
+     }
+     #[cfg(feature = "wayland")]
++    fn watch_lawn_transient(&self, host:&gpui::LawnShellHostObservation)->Option<Box<dyn gpui::PlatformLawnTransientWatch>> {
++        crate::fast::lawn_shell_host::transient::open(&self.connection.borrow(),host)
++    }
++    #[cfg(feature = "wayland")]
+     fn watch_lawn_geometry(&self, host:&gpui::LawnShellHostObservation) -> Option<Box<dyn gpui::PlatformLawnGeometryWatch>> {
+         crate::fast::lawn_shell_host::geometry::open(&self.connection.borrow(),host)
+     }
+diff --git a/src/linux/wayland/window.rs b/src/linux/wayland/window.rs
+index c1c3555..2948d71 100644
+--- a/src/linux/wayland/window.rs
++++ b/src/linux/wayland/window.rs
+@@ -1826,6 +1826,9 @@ impl rwh::HasDisplayHandle for WaylandWindow {
+ }
+ 
+ impl PlatformWindow for WaylandWindow {
++    fn claim_lawn_transient(&self,watch:&dyn gpui::PlatformLawnTransientWatch,serial:u32)->bool{
++        self.0.toplevel().is_some_and(|top|crate::fast::lawn_shell_host::transient::associate(watch,serial,&top))
++    }
+     fn bounds(&self) -> Bounds<Pixels> {
+         self.borrow().bounds
+     }
