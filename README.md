@@ -123,11 +123,15 @@ Panel and Dock each use a virgin root, a current scoped manager, one explicitly
 pinned output, no input and no reserved area. A window handle is not a role
 receipt; `Window::lawn_passive_role_observation` reports the actual typed
 server acceptance or revocation. It neither requests component services nor
-certifies presentation.
+certifies presentation. The separate typed
+`App::watch_lawn_geometry` companion observes only the original manager's
+published display service identity and selected outputs. It never opens a bus
+or grants a component role; consumers must independently check the actual bus
+and current geometry before preparing either window.
 
 Package provenance must account for the helper, all three original presentation
 patches, both local route-observation patches, the Linux constructor-cleanup
-patch, the scoped-host, inherited-startup and passive-role patch pairs, the exact Toolkit revision,
+patch, the scoped-host, inherited-startup, passive-role and geometry-observer patch pairs, the exact Toolkit revision,
 and the original archive checksums. Existing GPUI overrides must be combined in
 the same source directories, not replaced. The helper does not touch Cargo's cache or enable the scroll/pointer
 patches. Register `track_frame` in the owning role's root render; after awaiting,

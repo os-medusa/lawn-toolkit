@@ -126,7 +126,7 @@ pub(super) fn scan(
             file.read_to_string(&mut raw)?;
             // The first file owns its ID. A readable non-application or malformed
             // entry is omitted deliberately; an I/O/UTF-8 failure aborts the scan.
-            let entry = DesktopEntry::parse_in_language(&id, text(&path)?, &raw, lang);
+            let entry = DesktopEntry::parse_resolved_language(&id, text(&path)?, &raw, lang);
             seen.insert(id);
             if let Some(e) = entry {
                 entries.push(e);

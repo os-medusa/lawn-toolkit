@@ -68,6 +68,9 @@ impl RegistryObservation {
             .expect("registry revision exhausted")
     }
 }
+fn scan_language(explicit: Option<&str>, legacy: impl FnOnce() -> String) -> String {
+    explicit.map(str::to_owned).unwrap_or_else(legacy)
+}
 fn norm(s: &str) -> String {
     s.trim_matches([' ', '\t', '\r', '\n']).to_lowercase()
 }
@@ -109,6 +112,7 @@ pub struct ApplicationRegistry {
     roots: Vec<PathBuf>,
     bundles: Vec<PathBuf>,
     language: RefCell<String>,
+    scan_language: Option<String>,
     debounce: Rc<Timer>,
     retry: Rc<Timer>,
     retry_delay: Cell<Duration>,
@@ -167,6 +171,26 @@ impl ApplicationRegistry {
         directories: Vec<PathBuf>,
         bundle_directories: Vec<PathBuf>,
     ) -> Rc<Self> {
+        Self::create_with_language(ev, directories, bundle_directories, None)
+    }
+
+    /// Use the caller's desktop-entry language for every scan. No legacy
+    /// settings file or language-service subscription is consulted.
+    pub fn for_language(
+        ev: &Rc<EventLoop>,
+        directories: Vec<PathBuf>,
+        bundle_directories: Vec<PathBuf>,
+        language: String,
+    ) -> Rc<Self> {
+        Self::create_with_language(ev, directories, bundle_directories, Some(language))
+    }
+
+    fn create_with_language(
+        ev: &Rc<EventLoop>,
+        directories: Vec<PathBuf>,
+        bundle_directories: Vec<PathBuf>,
+        scan_language: Option<String>,
+    ) -> Rc<Self> {
         #[cfg(feature = "dbus")]
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let r = Rc::new(Self {
@@ -174,6 +198,7 @@ impl ApplicationRegistry {
             roots: directories,
             bundles: bundle_directories,
             language: Default::default(),
+            scan_language,
             debounce: Timer::new(ev),
             retry: Timer::new(ev),
             retry_delay: Cell::new(RETRY),
@@ -208,7 +233,9 @@ impl ApplicationRegistry {
             }
         });
         #[cfg(feature = "dbus")]
-        if let Ok(bus) = super::dbus::Connection::session() {
+        if r.scan_language.is_none()
+            && let Ok(bus) = super::dbus::Connection::session()
+        {
             let id = r.language_id;
             let h = ev.handle();
             LANGUAGE_CLIENTS.with(|m| m.borrow_mut().insert(id, Rc::downgrade(&r)));
@@ -270,7 +297,10 @@ impl ApplicationRegistry {
         let ticket = self.observation.borrow().revision();
         self.running.set(Some(ticket));
         let watched = self.monitor_paths();
-        let lang = DesktopEntry::display_language();
+        let lang = scan_language(
+            self.scan_language.as_deref(),
+            DesktopEntry::display_language,
+        );
         *self.language.borrow_mut() = lang.clone();
         let roots = self.roots.clone();
         let bundles = self.bundles.clone();
@@ -602,5 +632,24 @@ impl ApplicationRegistry {
 impl Drop for ApplicationRegistry {
     fn drop(&mut self) {
         let _ = LANGUAGE_CLIENTS.try_with(|m| m.borrow_mut().remove(&self.language_id));
+    }
+}
+
+#[cfg(test)]
+mod language_source_tests {
+    use super::{scan, scan_language};
+
+    #[test]
+    fn explicit_scans_never_read_legacy_language_including_unlocalized_entries() {
+        let directory = tempfile::tempdir().unwrap();
+        let original = "[Desktop Entry]\nType=Application\nName=Editor\nName[de]=Schreiber\nName[C]=Wrong\nName[en_US]=Wrong\nExec=editor\n";
+        std::fs::write(directory.path().join("editor.desktop"), original).unwrap();
+        for (setting, expected) in [("de_DE", "Schreiber"), ("", "Editor")] {
+            let lang = scan_language(Some(setting), || panic!("legacy source queried"));
+            let entries = scan(&[directory.path().to_owned()], &[], &lang).unwrap();
+            assert_eq!(entries.len(), 1);
+            assert_eq!(entries[0].name, expected);
+        }
+        assert_eq!(scan_language(None, || "fr".into()), "fr");
     }
 }

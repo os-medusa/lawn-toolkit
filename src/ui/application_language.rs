@@ -9,7 +9,7 @@ use crate::base::{
 };
 use std::{collections::BTreeSet, path::Path, process::Command};
 pub struct ApplicationLanguage {
-    session: SessionLanguage,
+    session: Option<SessionLanguage>,
     environment: Environment,
     unset: BTreeSet<String>,
     text: TextContext,
@@ -44,14 +44,22 @@ impl ApplicationLanguage {
     /// Bind the toolkit's domain without changing the application's default
     /// gettext domain. This call does not mutate the process environment.
     pub fn new(path: &Path, environment: Environment) -> Self {
+        Self::from_environment(Some(path), environment)
+    }
+    fn from_environment(path: Option<&Path>, environment: Environment) -> Self {
         i18n::bind_domain(TRANSLATION_DOMAIN);
         // GPUI may already have worker threads. Select the initial language
         // without needing an unsafe setlocale/setenv during application init.
         crate::base::locale::set_session_categories(Some(&environment));
         crate::base::session_catalogs::activate(Some(&environment));
         let ctype = crate::base::locale::category_id("LC_CTYPE", &environment);
+        let session = path.map(|p| SessionLanguage::new(p));
+        if session.is_none() {
+            Locale::set_system_preferences(None);
+            Locale::reload_system();
+        }
         Self {
-            session: SessionLanguage::new(path),
+            session,
             environment,
             unset: Default::default(),
             text: TextContext::new("", &ctype),
@@ -59,6 +67,33 @@ impl ApplicationLanguage {
             live: true,
         }
     }
+    /// The explicit host owns the process-locale snapshot. Unlike for_session,
+    /// this mode never opens a regional preference file or a language bus.
+    pub fn for_process() -> Self {
+        Self::from_environment(None, Self::capture_environment())
+    }
+
+    /// Language of localized desktop-entry keys; all collation/time categories
+    /// remain separate. POSIX C uses the unlocalized Name, not a Name[C] row.
+    pub fn process_message_language(&self) -> Option<String> {
+        self.session.is_none().then(|| {
+            let locale = crate::base::locale::category_id("LC_MESSAGES", &self.environment);
+            Self::desktop_language(&locale)
+        })
+    }
+
+    fn desktop_language(locale: &str) -> String {
+        let (locale, modifier) = locale.split_once('@').unwrap_or((locale, ""));
+        let name = locale.split('.').next().unwrap_or("");
+        if matches!(name, "" | "C" | "POSIX") {
+            return String::new();
+        }
+        if modifier.is_empty() {
+            return name.replace('-', "_");
+        }
+        format!("{}@{}", name.replace('-', "_"), modifier)
+    }
+
     pub fn for_session() -> Self {
         Self::new(
             &RegionalPreferences::session_path(),
@@ -90,10 +125,13 @@ impl ApplicationLanguage {
         }
     }
     pub fn refresh(&mut self, variables: Option<&Environment>) -> bool {
+        let Some(session) = self.session.as_mut() else {
+            return false;
+        };
         let env = &mut self.environment;
         let unset = &mut self.unset;
         let live = &mut self.live;
-        let changed = self.session.refresh(variables, |variables| {
+        let changed = session.refresh(variables, |variables| {
             let mut changed = false;
             for (k, v) in variables {
                 if k.is_empty() || k.contains(['=', '\0']) || v.contains('\0') {
@@ -161,6 +199,13 @@ mod native {
                 cx.set_global(Self::for_session());
             }
         }
+        pub(crate) fn install_process(cx: &mut App) -> bool {
+            if let Some(current) = cx.try_global::<Self>() {
+                return current.session.is_none();
+            }
+            cx.set_global(Self::for_process());
+            true
+        }
         pub fn changed(cx: &mut App, mut f: impl FnMut(&mut App) + 'static) -> Subscription {
             let mut g = cx.global::<Self>().generation();
             cx.observe_global::<Self>(move |cx| {
@@ -214,7 +259,10 @@ pub(crate) fn init_wayland_session(cx: &mut gpui::App) {
         dbus::{Bus, Connection},
         session_language_bus::SessionLanguageWatch,
     };
-    if cx.has_global::<SessionTask>()
+    if cx
+        .try_global::<ApplicationLanguage>()
+        .is_some_and(|lang| lang.session.is_none())
+        || cx.has_global::<SessionTask>()
         || !cx
             .graphical_environment()
             .is_some_and(|e| e.wayland_display.is_some())
@@ -234,4 +282,24 @@ pub(crate) fn init_wayland_session(cx: &mut gpui::App) {
         }
     });
     cx.set_global(SessionTask { _task: task });
+}
+
+#[cfg(test)]
+mod process_locale_tests {
+    use super::ApplicationLanguage;
+
+    #[test]
+    fn desktop_message_locale_preserves_modifier_but_not_codeset() {
+        assert_eq!(
+            ApplicationLanguage::desktop_language("sr_RS.UTF-8@latin"),
+            "sr_RS@latin"
+        );
+        assert_eq!(
+            ApplicationLanguage::desktop_language("de-DE.UTF-8"),
+            "de_DE"
+        );
+        for name in ["C", "C.UTF-8", "POSIX"] {
+            assert_eq!(ApplicationLanguage::desktop_language(name), "");
+        }
+    }
 }

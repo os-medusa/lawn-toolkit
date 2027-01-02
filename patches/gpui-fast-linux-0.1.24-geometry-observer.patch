@@ -1,0 +1,359 @@
+--- /dev/null
++++ b/src/fast/lawn_shell_host/geometry.rs
+@@ -0,0 +1,219 @@
++//! Single read-only child of the original current manager. The registry
++//! only records an advertisement. An explicit request is required to bind.
++use super::{
++    geometry_wire::{
++        lawn_shell_geometry_observer_v1 as observer, lawn_shell_geometry_publisher_v1 as publisher,
++    },
++    wire::lawn_shell_role_manager_v1::LawnShellRoleManagerV1,
++};
++use crate::linux::{DisplayConnection, WaylandClientStatePtr};
++use gpui::{
++    LawnGeometryObservation, LawnGeometryPublication, LawnGeometryState, LawnShellHostObservation,
++    LawnShellHostStatus, PlatformLawnGeometryWatch, WaylandLifetimeOwner,
++};
++use std::sync::{Arc, Mutex, Weak};
++use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, protocol::wl_registry::WlRegistry};
++
++pub(super) type Notify = Option<futures::channel::oneshot::Sender<()>>;
++type Factory = observer::LawnShellGeometryObserverV1;
++type Child = publisher::LawnShellGeometryPublisherV1;
++
++pub(super) fn interface() -> &'static str {
++    Factory::interface().name
++}
++
++#[derive(Default)]
++pub(super) struct Slot {
++    source: Option<(u32, WlRegistry)>,
++    retired: bool,
++    active: Weak<Mutex<State>>,
++}
++
++impl Slot {
++    pub(super) fn add(&mut self, registry: &WlRegistry, name: u32, version: u32) -> Notify {
++        if self.retired {
++            return None;
++        }
++        if version == 0 || self.source.as_ref().is_some_and(|(old, _)| *old != name) {
++            return self.retire();
++        }
++        self.source = Some((name, registry.clone()));
++        None
++    }
++    pub(super) fn removed(&self, name: u32) -> bool {
++        self.source.as_ref().is_some_and(|(old, _)| *old == name)
++    }
++    pub(super) fn retire(&mut self) -> Notify {
++        self.retired = true;
++        self.source = None;
++        self.active.upgrade()?.lock().ok()?.withdraw()
++    }
++    fn open(
++        &mut self,
++        host: &LawnShellHostObservation,
++        manager: &LawnShellRoleManagerV1,
++        qh: &QueueHandle<WaylandClientStatePtr>,
++    ) -> Option<Box<dyn PlatformLawnGeometryWatch>> {
++        if self.retired || self.active.upgrade().is_some() || !manager.is_alive() {
++            return None;
++        }
++        let (name, registry) = self.source.as_ref()?;
++        if !registry.is_alive()
++            || registry.backend().upgrade().as_ref() != Some(&manager.backend().upgrade()?)
++        {
++            return None;
++        }
++        let state = Arc::new(Mutex::new(State {
++            host: host.clone(),
++            revision: Default::default(),
++            status: LawnGeometryState::Pending,
++            factory: None,
++            child: None,
++        }));
++        let weak = Arc::downgrade(&state);
++        let factory: Factory = registry.bind(*name, 1, qh, ());
++        let child = factory.observe(manager, qh, weak.clone());
++        {
++            let mut inner = state.lock().ok()?;
++            inner.child = Some(child);
++            inner.factory = Some(factory);
++        }
++        self.active = weak;
++        Some(Box::new(Watch(state)))
++    }
++}
++
++pub(crate) fn open(
++    connection: &DisplayConnection,
++    host: &LawnShellHostObservation,
++) -> Option<Box<dyn PlatformLawnGeometryWatch>> {
++    let DisplayConnection::Wayland(connection) = connection else {
++        return None;
++    };
++    let observer = connection.3.as_ref()?;
++    let mut s = observer.0.borrow_mut();
++    let manager = s.manager.as_ref()?.1.clone();
++    let weak = manager.downgrade();
++    let current = s
++        .revision
++        .lawn_shell_host(&connection.1, s.status, move || weak.upgrade().is_ok());
++    if &current != host
++        || current.status() != Some(LawnShellHostStatus::Current)
++        || host.status() != Some(LawnShellHostStatus::Current)
++    {
++        return None;
++    }
++    let qh = connection.0.try_borrow().ok()?.globals.qh.clone();
++    s.geometry.open(host, &manager, &qh)
++}
++
++struct State {
++    host: LawnShellHostObservation,
++    revision: WaylandLifetimeOwner,
++    status: LawnGeometryState,
++    factory: Option<Factory>,
++    child: Option<Child>,
++}
++impl State {
++    fn withdraw(&mut self) -> Notify {
++        self.status = LawnGeometryState::Withdrawn;
++        let notify = self.revision.retire();
++        if let Some(child) = self.child.take().filter(|ch| ch.is_alive()) {
++            child.destroy();
++        }
++        if let Some(factory) = self.factory.take().filter(|f| f.is_alive()) {
++            factory.destroy();
++        }
++        notify
++    }
++    fn publish(&mut self, p: LawnGeometryPublication) -> Notify {
++        if !matches!(self.status, LawnGeometryState::Pending)
++            || !p.well_formed()
++            || self.host.status() != Some(LawnShellHostStatus::Current)
++        {
++            return self.withdraw();
++        }
++        self.status = LawnGeometryState::Published(p);
++        std::mem::take(&mut self.revision).retire()
++    }
++}
++struct Watch(Arc<Mutex<State>>);
++impl Drop for Watch {
++    fn drop(&mut self) {
++        let notify = self.0.lock().ok().and_then(|mut s| s.withdraw());
++        drop(notify);
++    }
++}
++impl PlatformLawnGeometryWatch for Watch {
++    fn observation(&self) -> Option<LawnGeometryObservation> {
++        let s = self.0.lock().ok()?;
++        if s.host.status() != Some(LawnShellHostStatus::Current) {
++            return None;
++        }
++        let child = s.child.as_ref()?.downgrade();
++        let factory = s.factory.as_ref()?.downgrade();
++        Some(
++            s.revision
++                .lawn_geometry_observation(&s.host, s.status.clone(), move || {
++                    child.upgrade().is_ok() && factory.upgrade().is_ok()
++                }),
++        )
++    }
++}
++impl Dispatch<Factory, ()> for WaylandClientStatePtr {
++    fn event(
++        _: &mut Self,
++        _: &Factory,
++        event: observer::Event,
++        _: &(),
++        _: &Connection,
++        _: &QueueHandle<Self>,
++    ) {
++        match event {}
++    }
++}
++impl Dispatch<Child, Weak<Mutex<State>>> for WaylandClientStatePtr {
++    fn event(
++        _: &mut Self,
++        proxy: &Child,
++        event: publisher::Event,
++        weak: &Weak<Mutex<State>>,
++        _: &Connection,
++        _: &QueueHandle<Self>,
++    ) {
++        let Some(state) = weak.upgrade() else {
++            return;
++        };
++        let Ok(mut state) = state.lock() else {
++            return;
++        };
++        if state.child.as_ref() != Some(proxy) {
++            return;
++        }
++        let word = |hi: u32, lo: u32| (u64::from(hi) << 32) | u64::from(lo);
++        let notify = match event {
++            publisher::Event::Publisher {
++                bus_guid,
++                unique_owner,
++                lifecycle_hi,
++                lifecycle_lo,
++                geometry_revision_hi,
++                geometry_revision_lo,
++                dock_incarnation_hi,
++                dock_incarnation_lo,
++                panel_incarnation_hi,
++                panel_incarnation_lo,
++            } => state.publish(LawnGeometryPublication {
++                bus_guid,
++                unique_owner,
++                lifecycle_revision: word(lifecycle_hi, lifecycle_lo),
++                geometry_revision: word(geometry_revision_hi, geometry_revision_lo),
++                dock_incarnation: word(dock_incarnation_hi, dock_incarnation_lo),
++                panel_incarnation: word(panel_incarnation_hi, panel_incarnation_lo),
++            }),
++            publisher::Event::Withdrawn => state.withdraw(),
++        };
++        drop(state);
++        drop(notify);
++    }
++}
+--- /dev/null
++++ b/src/fast/lawn_shell_host/geometry_wire.rs
+@@ -0,0 +1,24 @@
++//! Statically typed read-only companion to the unchanged v1 role manager.
++#![allow(
++    dead_code,
++    unused_imports,
++    non_camel_case_types,
++    non_upper_case_globals,
++    non_snake_case,
++    unused_unsafe,
++    unused_variables,
++    missing_docs,
++    clippy::all
++)]
++use super::wire::lawn_shell_role_manager_v1;
++use wayland_client;
++pub mod __interfaces {
++    use super::super::wire::__interfaces::{
++        LAWN_SHELL_ROLE_MANAGER_V1_INTERFACE, lawn_shell_role_manager_v1_interface,
++    };
++    wayland_scanner::generate_interfaces!("src/fast/lawn_shell_host/lawn-shell-geometry-observer-v1.xml");
++}
++use self::__interfaces::{
++    LAWN_SHELL_GEOMETRY_OBSERVER_V1_INTERFACE, LAWN_SHELL_GEOMETRY_PUBLISHER_V1_INTERFACE,
++};
++wayland_scanner::generate_client_code!("src/fast/lawn_shell_host/lawn-shell-geometry-observer-v1.xml");
+--- /dev/null
++++ b/src/fast/lawn_shell_host/lawn-shell-geometry-observer-v1.xml
+@@ -0,0 +1,43 @@
++<?xml version="1.0" encoding="UTF-8"?>
++<protocol name="lawn_shell_geometry_observer_v1">
++  <copyright>SPDX-License-Identifier: BSD-3-Clause</copyright>
++  <interface name="lawn_shell_geometry_observer_v1" version="1">
++    <description summary="read-only correlation for the current supervised Shell">
++      On the actual rendering connection, observe the sole current Shell
++      manager and its existing DisplayConfig publisher and output policy.
++      No operation, role admission or output object is granted by binding.
++    </description>
++    <request name="destroy" type="destructor"/>
++    <request name="observe">
++      <arg name="id" type="new_id" interface="lawn_shell_geometry_publisher_v1"/>
++      <arg name="manager" type="object" interface="lawn_shell_role_manager_v1"/>
++    </request>
++  </interface>
++  <interface name="lawn_shell_geometry_publisher_v1" version="1">
++    <description summary="one current settled publisher and placement observation">
++      A single publisher event describes the actual existing bus registration,
++      current ordinary lifecycle publication, and one settled geometry revision.
++      Output incarnations are those of DisplayConfig1, not wl_registry names
++      or client object numbers. Resolve them through the exact current
++      renderer/geometry correlation before using an explicit output resource.
++      On withdrawal discard the entire observation; a replacement requires
++      a new object. No field is a credential, role grant or presentation receipt.
++    </description>
++    <request name="destroy" type="destructor"/>
++    <event name="publisher">
++      <arg name="bus_guid" type="string"/>
++      <arg name="unique_owner" type="string"/>
++      <arg name="lifecycle_hi" type="uint"/>
++      <arg name="lifecycle_lo" type="uint"/>
++      <arg name="geometry_revision_hi" type="uint"/>
++      <arg name="geometry_revision_lo" type="uint"/>
++      <arg name="dock_incarnation_hi" type="uint"/>
++      <arg name="dock_incarnation_lo" type="uint"/>
++      <arg name="panel_incarnation_hi" type="uint"/>
++      <arg name="panel_incarnation_lo" type="uint"/>
++    </event>
++    <event name="withdrawn">
++      <description summary="terminal loss or unavailability of the observation"/>
++    </event>
++  </interface>
++</protocol>
+--- a/src/fast/lawn_shell_host/mod.rs
++++ b/src/fast/lawn_shell_host/mod.rs
+@@ -4,6 +4,8 @@
+ //! its own module; manager observation alone sends no role or child request.
+ 
+ mod wire;
++mod geometry_wire;
++pub(crate) mod geometry;
+ pub(crate) mod passive;
+ 
+ use crate::linux::{DisplayConnection, WaylandClientStatePtr};
+@@ -25,6 +27,7 @@
+     revision: WaylandLifetimeOwner,
+     status: LawnShellHostStatus,
+     manager: Option<(u32, LawnShellRoleManagerV1)>,
++    geometry: geometry::Slot,
+ }
+ 
+ impl Observer {
+@@ -42,8 +45,12 @@
+             revision: Default::default(),
+             status: LawnShellHostStatus::Awaiting,
+             manager: None,
++            geometry: Default::default(),
+         };
+         globals.contents().with_list(|list| {
++            for global in list.iter().filter(|g| g.interface == geometry::interface()) {
++                drop(state.geometry.add(globals.registry(), global.name, global.version));
++            }
+             let mut candidates = list
+                 .iter()
+                 .filter(|global| global.interface == LawnShellRoleManagerV1::interface().name);
+@@ -143,7 +150,7 @@
+     qh: &QueueHandle<WaylandClientStatePtr>,
+ ) -> bool {
+     let relevant_add = matches!(event, wl_registry::Event::Global { interface, .. }
+-        if interface == LawnShellRoleManagerV1::interface().name);
++        if interface == LawnShellRoleManagerV1::interface().name || interface == geometry::interface());
+     if !relevant_add && !matches!(event, wl_registry::Event::GlobalRemove { .. }) {
+         return false;
+     }
+@@ -155,6 +162,10 @@
+     };
+     let mut state = observer.0.borrow_mut();
+     let notify = match event {
++        wl_registry::Event::Global { name, version, interface } if interface == geometry::interface() => {
++            state.geometry.add(registry, *name, *version)
++        }
++        wl_registry::Event::GlobalRemove { name } if state.geometry.removed(*name) => state.geometry.retire(),
+         wl_registry::Event::Global { name, version, .. } => {
+             state.add(registry, qh, *name, *version)
+         }
+--- a/src/linux/platform.rs
++++ b/src/linux/platform.rs
+@@ -803,6 +803,9 @@
+         crate::fast::lawn_display_instance::snapshot(&self.connection.borrow())
+     }
+     #[cfg(feature = "wayland")]
++    fn watch_lawn_geometry(&self, host:&gpui::LawnShellHostObservation) -> Option<Box<dyn gpui::PlatformLawnGeometryWatch>> {
++        crate::fast::lawn_shell_host::geometry::open(&self.connection.borrow(),host)
++    }
+     fn lawn_shell_host_observation(&self) -> Option<gpui::LawnShellHostObservation> {
+         crate::fast::lawn_shell_host::snapshot(&self.connection.borrow())
+     }

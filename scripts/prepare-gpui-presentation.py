@@ -64,6 +64,12 @@ PASSIVE_ROLE_CHECKSUMS = {
 }
 
 
+GEOMETRY_OBSERVER_CHECKSUMS = {
+    "gpui-fast": "08cc42e05eb3c54ac99ae1080bc0251ba62c41b40859711a434d56dcb4a91b47",
+    "gpui-fast-linux": "103ca3af591eb9d8bac83fd0a828d8561b8e867eda61cb7e713b0a0d8bb6781d",
+}
+
+
 def prepare(destination, archives):
     destination = destination.absolute()
     if destination.exists() or destination.is_symlink():
@@ -118,6 +124,12 @@ def prepare(destination, archives):
                 local = (ROOT / "patches" / f"{dirname}-passive-role.patch").read_bytes()
                 if hashlib.sha256(local).hexdigest() != PASSIVE_ROLE_CHECKSUMS[name]:
                     raise ValueError(f"unexpected passive role patch checksum: {name} {VERSION}")
+                subprocess.run(["patch", "--batch", "--forward", "--fuzz=0", "-p1"],
+                               cwd=staging / dirname, input=local, check=True)
+            if name in GEOMETRY_OBSERVER_CHECKSUMS:
+                local = (ROOT / "patches" / f"{dirname}-geometry-observer.patch").read_bytes()
+                if hashlib.sha256(local).hexdigest() != GEOMETRY_OBSERVER_CHECKSUMS[name]:
+                    raise ValueError(f"unexpected geometry observer patch checksum: {name} {VERSION}")
                 subprocess.run(["patch", "--batch", "--forward", "--fuzz=0", "-p1"],
                                cwd=staging / dirname, input=local, check=True)
             path = json.dumps(str(destination / dirname), ensure_ascii=False)

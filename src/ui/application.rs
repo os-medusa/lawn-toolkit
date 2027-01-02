@@ -68,6 +68,15 @@ mod native {
             super::super::init(cx);
             cx.set_global(self)
         }
+        /// Install using the process's locale categories only. An already
+        /// installed legacy language owner is never replaced or reinterpreted.
+        pub fn install_with_process_locale(self, cx: &mut App) -> bool {
+            if !super::super::application_language::ApplicationLanguage::install_process(cx) {
+                return false;
+            }
+            self.install(cx);
+            true
+        }
         /// Accept gpui_platform::application() or another actual GPUI host.
         pub fn run(self, host: gpui::Application, on_started: impl FnOnce(&mut App) + 'static) {
             host.run(move |cx| {

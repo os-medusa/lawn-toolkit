@@ -273,7 +273,7 @@ impl DesktopEntry {
         }
         .command()
     }
-    /// Caller supplies the current language; an empty language uses the unlocalized keys.
+    /// Compatibility entry point: empty requests the desktop language setting.
     pub fn parse_in_language(id: &str, path: &str, contents: &str, language: &str) -> Option<Self> {
         let display;
         let language = if language.is_empty() {
@@ -282,6 +282,16 @@ impl DesktopEntry {
         } else {
             language
         };
+        Self::parse_resolved_language(id, path, contents, language)
+    }
+    /// The registry already selected this language. Empty is an explicit
+    /// request for unlocalized keys; it is not an ambient settings lookup.
+    pub(super) fn parse_resolved_language(
+        id: &str,
+        path: &str,
+        contents: &str,
+        language: &str,
+    ) -> Option<Self> {
         let langs = locale_candidates(language);
         let mut entry = Self {
             id: id.into(),

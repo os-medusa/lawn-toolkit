@@ -1,0 +1,227 @@
+--- /dev/null
++++ b/src/fast/lawn_geometry_publisher.rs
+@@ -0,0 +1,191 @@
++//! A read-only publication from a compositor-scoped geometry observer.
++//! Carries no bus address, credentials, role or right to open a window.
++use super::wayland_lifecycle::{Lifetime, WaylandConnectionRoute, WaylandLifetimeOwner};
++use crate::{App, LawnShellHostObservation, LawnShellHostStatus};
++use std::{future::Future, sync::Arc};
++
++/// One atomic wire publication. The consumer must independently compare the
++/// actual connected bus GUID and current unique owner, the native lifecycle,
++/// and both output incarnations in the settled geometry mapping.
++#[derive(Clone, Debug, Eq, PartialEq)]
++pub struct LawnGeometryPublication {
++    /// Connected bus's server GUID; not an address.
++    pub bus_guid: String,
++    /// Existing DisplayConfig service connection's unique bus name.
++    pub unique_owner: String,
++    /// Original compositor ordinary lifecycle revision.
++    pub lifecycle_revision: u64,
++    /// Settled display geometry revision against which targets were chosen.
++    pub geometry_revision: u64,
++    /// Configured primary logical output incarnation for the Dock.
++    pub dock_incarnation: u64,
++    /// Compositor-selected logical output incarnation for the Panel.
++    pub panel_incarnation: u64,
++}
++
++impl LawnGeometryPublication {
++    /// Reject malformed/unbounded input, not an authentication check.
++    pub fn well_formed(&self) -> bool {
++        self.bus_guid.len() == 32
++            && self.bus_guid.bytes().all(|c| c.is_ascii_hexdigit())
++            && self.unique_owner.len() <= 255
++            && self.unique_owner.strip_prefix(':').is_some_and(|body| {
++                body.contains('.')
++                    && body.split('.').all(|part| {
++                        !part.is_empty()
++                            && part
++                                .bytes()
++                                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
++                    })
++            })
++            && self.lifecycle_revision != 0
++            && self.geometry_revision != 0
++            && self.dock_incarnation != 0
++            && self.panel_incarnation != 0
++    }
++}
++
++/// Observation of one child. Its first withdrawal is terminal; it never
++/// follows another publisher, session or selected output.
++#[derive(Clone, Debug, Eq, PartialEq)]
++pub enum LawnGeometryState {
++    /// Child requested but no snapshot received yet.
++    Pending,
++    /// The one snapshot issued to this child.
++    Published(LawnGeometryPublication),
++    /// Original publisher unavailable or withdrawn.
++    Withdrawn,
++}
++
++/// Holds neither native manager nor native observer child alive.
++#[derive(Clone)]
++pub struct LawnGeometryObservation {
++    revision: Lifetime,
++    host: LawnShellHostObservation,
++    state: LawnGeometryState,
++    healthy: Arc<dyn Fn() -> bool + Send + Sync>,
++}
++
++impl LawnGeometryObservation {
++    /// Original exact manager revision and connection.
++    pub fn host(&self) -> &LawnShellHostObservation {
++        &self.host
++    }
++    /// Stale revisions and disconnected/replaced protocol objects return None.
++    pub fn state(&self) -> Option<&LawnGeometryState> {
++        (self.revision.is_current()
++            && self.host.status() == Some(LawnShellHostStatus::Current)
++            && (self.healthy)())
++        .then_some(&self.state)
++    }
++    /// Wait only for the original native observer or original manager.
++    pub fn invalidated(&self) -> impl Future<Output = ()> + use<> {
++        let this = self.clone();
++        async move {
++            if matches!(this.state(), None | Some(LawnGeometryState::Withdrawn)) {
++                return;
++            }
++            let observed = this.revision.invalidated();
++            let host = this.host.invalidated();
++            futures::pin_mut!(observed, host);
++            let _ = futures::future::select(observed, host).await;
++        }
++    }
++}
++
++impl WaylandLifetimeOwner {
++    /// Platform-only seam used by the actual scoped protocol dispatcher.
++    #[doc(hidden)]
++    pub fn lawn_geometry_observation(
++        &self,
++        host: &LawnShellHostObservation,
++        state: LawnGeometryState,
++        healthy: impl Fn() -> bool + Send + Sync + 'static,
++    ) -> LawnGeometryObservation {
++        LawnGeometryObservation {
++            revision: self.lifetime(),
++            host: host.clone(),
++            state,
++            healthy: Arc::new(healthy),
++        }
++    }
++}
++
++/// Private backend of one original native watcher. Drop destroys only its
++/// own read-only observer resources; no general protocol object is exported.
++#[doc(hidden)]
++pub trait PlatformLawnGeometryWatch {
++    /// Observe current original child; never bind a replacement.
++    fn observation(&self) -> Option<LawnGeometryObservation>;
++}
++
++/// The sole native child owner made by an explicit observation request.
++pub struct LawnGeometryWatch {
++    native: Box<dyn PlatformLawnGeometryWatch>,
++    host: LawnShellHostObservation,
++}
++
++impl LawnGeometryWatch {
++    /// Snapshot the original watch; requires matching exact host provenance.
++    pub fn observation(&self) -> Option<LawnGeometryObservation> {
++        let value = self.native.observation()?;
++        (value.host() == &self.host && value.state().is_some()).then_some(value)
++    }
++}
++
++impl App {
++    /// Observe display publisher/selected targets through a distinct typed
++    /// companion on the actual original scoped manager. No new connection.
++    pub fn watch_lawn_geometry(
++        &self,
++        host: &LawnShellHostObservation,
++    ) -> Option<LawnGeometryWatch> {
++        if host.status() != Some(LawnShellHostStatus::Current)
++            || host.connection().route() != Some(WaylandConnectionRoute::InheritedSocket)
++            || self.lawn_shell_host_observation().as_ref() != Some(host)
++        {
++            return None;
++        }
++        Some(LawnGeometryWatch {
++            native: self.platform.watch_lawn_geometry(host)?,
++            host: host.clone(),
++        })
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[test]
++    fn rejects_addresses_zero_revisions_and_an_empty_name_component() {
++        let good = LawnGeometryPublication {
++            bus_guid: "120ba071098273ab193223cfeeaccbcd".into(),
++            unique_owner: ":1.42".into(),
++            lifecycle_revision: 1,
++            geometry_revision: 9,
++            dock_incarnation: 20,
++            panel_incarnation: 20,
++        };
++        assert!(good.well_formed());
++        for bad in [
++            LawnGeometryPublication {
++                bus_guid: "unix:path=/tmp/bus".into(),
++                ..good.clone()
++            },
++            LawnGeometryPublication {
++                unique_owner: ":1..2".into(),
++                ..good.clone()
++            },
++            LawnGeometryPublication {
++                geometry_revision: 0,
++                ..good.clone()
++            },
++            LawnGeometryPublication {
++                panel_incarnation: 0,
++                ..good.clone()
++            },
++        ] {
++            assert!(!bad.well_formed());
++        }
++    }
++}
+--- a/src/fast/mod.rs
++++ b/src/fast/mod.rs
+@@ -33,6 +33,7 @@
+ pub(crate) mod interactivity;
+ pub(crate) mod lawn_display_instance;
+ pub(crate) mod lawn_shell_host;
++pub(crate) mod lawn_geometry_publisher;
+ pub(crate) mod lawn_passive_role;
+ pub(crate) mod layer_surface_configure;
+ pub(crate) mod layers;
+--- a/src/gpui.rs
++++ b/src/gpui.rs
+@@ -157,6 +157,7 @@
+ pub use platform::*;
+ 
+ pub use fast::lawn_display_instance::LawnDisplayInstanceObservation;
++pub use fast::lawn_geometry_publisher::{LawnGeometryObservation, LawnGeometryPublication, LawnGeometryState, LawnGeometryWatch, PlatformLawnGeometryWatch};
+ pub use fast::lawn_shell_host::{LawnShellHostObservation, LawnShellHostStatus};
+ #[cfg(all(any(target_os="linux", target_os="freebsd"),feature="wayland"))]
+ pub use fast::lawn_passive_role::LawnPassiveWindow;
+--- a/src/platform.rs
++++ b/src/platform.rs
+@@ -394,6 +394,10 @@
+     fn lawn_display_instance_observation(&self) -> Option<crate::fast::lawn_display_instance::LawnDisplayInstanceObservation> {
+         None
+     }
++    /// Observe the existing scoped geometry companion on this renderer.
++    fn watch_lawn_geometry(&self, _host: &crate::LawnShellHostObservation) -> Option<Box<dyn crate::PlatformLawnGeometryWatch>> {
++        None
++    }
+     fn lawn_shell_host_observation(&self) -> Option<crate::fast::lawn_shell_host::LawnShellHostObservation> {
+         None
+     }
