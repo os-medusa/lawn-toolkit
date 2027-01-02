@@ -1,0 +1,687 @@
+--- a/src/fast/lawn_shell_host/mod.rs
++++ b/src/fast/lawn_shell_host/mod.rs
+@@ -1,8 +1,10 @@
+ //! Read-only scoped manager lifecycle from the existing rendering queue.
+ //! Neither the inherited-route observation nor receipt of a manager is an
+-//! authentication or role grant. No role or child request is sent here.
++//! authentication or role grant. Typed passive window preparation lives in
++//! its own module; manager observation alone sends no role or child request.
+ 
+ mod wire;
++pub(crate) mod passive;
+ 
+ use crate::linux::{DisplayConnection, WaylandClientStatePtr};
+ use futures::channel::oneshot;
+--- /dev/null
++++ b/src/fast/lawn_shell_host/passive.rs
+@@ -0,0 +1,385 @@
++//! Observe the two typed passive root associations on their original manager.
++//! No child operation, privilege, input or presentation grant is requested.
++use super::{
++    Observer,
++    wire::{
++        lawn_dock_role_v1::{self, LawnDockRoleV1},
++        lawn_panel_role_v1::{self, LawnPanelRoleV1},
++    },
++};
++use crate::linux::WaylandClientStatePtr;
++use anyhow::{Result, ensure};
++use futures::channel::oneshot;
++use gpui::{
++    LawnPassiveRoleKind, LawnPassiveRoleObservation, LawnPassiveRoleStatus, LawnScopedRoleRequest,
++    LawnShellHostStatus, WaylandConnectionObservation, WaylandLifetimeOwner,
++    WaylandSurfaceObservation,
++};
++use std::sync::{Arc, Mutex, Weak};
++use wayland_client::{
++    Connection, Dispatch, Proxy, QueueHandle,
++    protocol::{wl_output::WlOutput, wl_surface::WlSurface},
++};
++
++type Notify = Option<oneshot::Sender<()>>;
++
++struct Evidence {
++    revision: WaylandLifetimeOwner,
++    status: LawnPassiveRoleStatus,
++}
++
++impl Default for Evidence {
++    fn default() -> Self {
++        Self {
++            revision: Default::default(),
++            status: LawnPassiveRoleStatus::Pending,
++        }
++    }
++}
++
++impl Evidence {
++    // An accepted event belongs only to this one prepared lifetime.
++    // A repeated event is not a new revision; revocation is terminal.
++    fn transition(&mut self, next: LawnPassiveRoleStatus) -> Notify {
++        if self.status == LawnPassiveRoleStatus::Revoked || self.status == next {
++            return None;
++        }
++        self.status = next;
++        std::mem::take(&mut self.revision).retire()
++    }
++}
++
++enum Child {
++    Panel(LawnPanelRoleV1),
++    Dock(LawnDockRoleV1),
++}
++
++impl Child {
++    fn is_alive(&self) -> bool {
++        match self {
++            Self::Panel(role) => role.is_alive(),
++            Self::Dock(role) => role.is_alive(),
++        }
++    }
++
++    fn destroy(self) {
++        if self.is_alive() {
++            match self {
++                Self::Panel(role) => role.destroy(),
++                Self::Dock(role) => role.destroy(),
++            }
++        }
++    }
++
++    fn health(&self) -> impl Fn() -> bool + Send + Sync + 'static + use<> {
++        let panel = match self {
++            Self::Panel(role) => Some(role.downgrade()),
++            _ => None,
++        };
++        let dock = match self {
++            Self::Dock(role) => Some(role.downgrade()),
++            _ => None,
++        };
++        move || {
++            panel.as_ref().is_none_or(|role| role.upgrade().is_ok())
++                && dock.as_ref().is_none_or(|role| role.upgrade().is_ok())
++        }
++    }
++}
++
++struct State {
++    evidence: Evidence,
++    request: LawnScopedRoleRequest,
++    root: wayland_client::Weak<WlSurface>,
++    output: wayland_client::Weak<WlOutput>,
++    proxy: Option<Child>,
++}
++
++impl State {
++    fn scope_current(&self) -> bool {
++        self.request.host().status() == Some(LawnShellHostStatus::Current)
++            && self.request.output().is_live()
++            && self.request.revision().is_current()
++            && self.root.upgrade().is_ok()
++            && self.output.upgrade().is_ok()
++    }
++
++    fn transition(&mut self, next: LawnPassiveRoleStatus) -> Notify {
++        // Scope loss never permits a stale accepted event to re-mint evidence.
++        // A server revocation retires the child even when its scope is stale.
++        if next == LawnPassiveRoleStatus::Accepted && !self.scope_current() {
++            return self.retire();
++        }
++        let notify = self.evidence.transition(next);
++        if next == LawnPassiveRoleStatus::Revoked
++            && let Some(child) = self.proxy.take()
++        {
++            child.destroy();
++        }
++        notify
++    }
++
++    fn retire(&mut self) -> Notify {
++        self.evidence.status = LawnPassiveRoleStatus::Revoked;
++        let notify = self.evidence.revision.retire();
++        if let Some(child) = self.proxy.take() {
++            child.destroy();
++        }
++        notify
++    }
++}
++
++// Only the native window owns this state. Wayland object userdata contains
++// a weak reference so a queued event cannot keep that window's role alive.
++pub(crate) struct Role {
++    state: Arc<Mutex<State>>,
++    surface: Option<WaylandSurfaceObservation>,
++}
++
++#[derive(Clone)]
++struct EventData(Weak<Mutex<State>>);
++
++pub(crate) fn prepare(
++    observer: &Observer,
++    renderer: &WaylandConnectionObservation,
++    request: &LawnScopedRoleRequest,
++    root: &WlSurface,
++    output: &WlOutput,
++    qh: &QueueHandle<WaylandClientStatePtr>,
++) -> Result<Role> {
++    // Read the actual manager revision without retiring it here: the
++    // constructor may still hold a native client borrow, so do not wake
++    // pending observers from this path.
++    let manager = {
++        let state = observer.0.borrow();
++        let manager = state
++            .manager
++            .as_ref()
++            .map(|(_, manager)| manager.clone())
++            .ok_or_else(|| anyhow::anyhow!("Lawn Shell role manager unavailable"))?;
++        let weak = manager.downgrade();
++        let observed = state
++            .revision
++            .lawn_shell_host(renderer, state.status, move || weak.upgrade().is_ok());
++        ensure!(
++            observed == *request.host()
++                && observed.status() == Some(LawnShellHostStatus::Current)
++                && request.host().status() == Some(LawnShellHostStatus::Current)
++                && request.host().connection() == renderer,
++            "Lawn Shell host scope is no longer current"
++        );
++        manager
++    };
++    ensure!(
++        request.output().is_live() && request.revision().is_current(),
++        "Lawn role output is no longer current"
++    );
++    let backend = manager
++        .backend()
++        .upgrade()
++        .ok_or_else(|| anyhow::anyhow!("Lawn Shell manager connection retired"))?;
++    ensure!(
++        manager.is_alive()
++            && root.is_alive()
++            && output.is_alive()
++            && root.backend().upgrade().as_ref() == Some(&backend)
++            && output.backend().upgrade().as_ref() == Some(&backend),
++        "Lawn passive association must use this renderer's native root and output"
++    );
++    let state = Arc::new(Mutex::new(State {
++        evidence: Default::default(),
++        request: request.clone(),
++        root: root.downgrade(),
++        output: output.downgrade(),
++        proxy: None,
++    }));
++    let data = EventData(Arc::downgrade(&state));
++    let child = match request.kind() {
++        LawnPassiveRoleKind::Panel => {
++            Child::Panel(manager.prepare_panel_role(root, output, qh, data))
++        }
++        LawnPassiveRoleKind::Dock => Child::Dock(manager.prepare_dock_role(root, output, qh, data)),
++    };
++    ensure!(
++        child.is_alive(),
++        "Could not prepare Lawn passive association"
++    );
++    state.lock().unwrap().proxy = Some(child);
++    Ok(Role {
++        state,
++        surface: None,
++    })
++}
++
++impl Role {
++    /// Bind the public lifetime of the very root prepared during construction.
++    /// This method belongs to the owning native window, not a generic caller.
++    pub(crate) fn bind_surface(
++        &mut self,
++        root: &WlSurface,
++        surface: WaylandSurfaceObservation,
++    ) -> Result<()> {
++        let state = self.state.lock().unwrap();
++        ensure!(
++            self.surface.is_none()
++                && state.root.upgrade().is_ok_and(|prepared| {
++                    prepared == *root && prepared.backend().upgrade() == root.backend().upgrade()
++                })
++                && root.is_alive()
++                && surface.is_current()
++                && surface.connection() == state.request.host().connection(),
++            "Mismatched Lawn passive root lifetime"
++        );
++        self.surface = Some(surface);
++        Ok(())
++    }
++
++    pub(crate) fn observe(
++        &self,
++        surface: &WaylandSurfaceObservation,
++    ) -> Option<LawnPassiveRoleObservation> {
++        let state = self.state.lock().unwrap();
++        if self.surface.as_ref() != Some(surface) || !surface.is_current() || !state.scope_current()
++        {
++            return None;
++        }
++        let proxy_health = state.proxy.as_ref().map(Child::health);
++        if state.evidence.status != LawnPassiveRoleStatus::Revoked
++            && !proxy_health.as_ref().is_some_and(|health| health())
++        {
++            return None;
++        }
++        let root = state.root.clone();
++        let output = state.output.clone();
++        Some(state.evidence.revision.lawn_passive_role(
++            &state.request,
++            surface,
++            state.evidence.status,
++            move || {
++                root.upgrade().is_ok()
++                    && output.upgrade().is_ok()
++                    && proxy_health.as_ref().is_none_or(|health| health())
++            },
++        ))
++    }
++
++    /// Called before root destruction. Drop the returned notifier after
++    /// releasing native window/client state borrows.
++    #[must_use]
++    pub(crate) fn retire(&mut self) -> Notify {
++        self.state.lock().unwrap().retire()
++    }
++}
++
++impl Drop for Role {
++    fn drop(&mut self) {
++        // Construction failures have no observers. Normal window teardown
++        // explicitly retires and defers the notifier before destroying its root.
++        let notify = self.retire();
++        drop(notify);
++    }
++}
++
++impl Dispatch<LawnPanelRoleV1, EventData> for WaylandClientStatePtr {
++    fn event(
++        _: &mut Self,
++        proxy: &LawnPanelRoleV1,
++        event: lawn_panel_role_v1::Event,
++        data: &EventData,
++        _: &Connection,
++        _: &QueueHandle<Self>,
++    ) {
++        let Some(state) = data.0.upgrade() else {
++            return;
++        };
++        let mut state = state.lock().unwrap();
++        if !matches!(state.proxy.as_ref(), Some(Child::Panel(role)) if role == proxy) {
++            return;
++        }
++        let notify = state.transition(match event {
++            lawn_panel_role_v1::Event::Accepted => LawnPassiveRoleStatus::Accepted,
++            lawn_panel_role_v1::Event::Revoked => LawnPassiveRoleStatus::Revoked,
++        });
++        drop(state);
++        drop(notify);
++    }
++}
++
++impl Dispatch<LawnDockRoleV1, EventData> for WaylandClientStatePtr {
++    fn event(
++        _: &mut Self,
++        proxy: &LawnDockRoleV1,
++        event: lawn_dock_role_v1::Event,
++        data: &EventData,
++        _: &Connection,
++        _: &QueueHandle<Self>,
++    ) {
++        let Some(state) = data.0.upgrade() else {
++            return;
++        };
++        let mut state = state.lock().unwrap();
++        if !matches!(state.proxy.as_ref(), Some(Child::Dock(role)) if role == proxy) {
++            return;
++        }
++        let notify = state.transition(match event {
++            lawn_dock_role_v1::Event::Accepted => LawnPassiveRoleStatus::Accepted,
++            lawn_dock_role_v1::Event::Revoked => LawnPassiveRoleStatus::Revoked,
++        });
++        drop(state);
++        drop(notify);
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn acceptance_has_one_revision_and_revocation_is_terminal() {
++        let mut evidence = Evidence::default();
++        assert_eq!(evidence.status, LawnPassiveRoleStatus::Pending);
++        assert!(
++            evidence
++                .transition(LawnPassiveRoleStatus::Accepted)
++                .is_some()
++        );
++        assert!(
++            evidence
++                .transition(LawnPassiveRoleStatus::Accepted)
++                .is_none()
++        );
++        assert_eq!(evidence.status, LawnPassiveRoleStatus::Accepted);
++        assert!(
++            evidence
++                .transition(LawnPassiveRoleStatus::Revoked)
++                .is_some()
++        );
++        assert!(
++            evidence
++                .transition(LawnPassiveRoleStatus::Accepted)
++                .is_none()
++        );
++        assert!(
++            evidence
++                .transition(LawnPassiveRoleStatus::Revoked)
++                .is_none()
++        );
++        assert_eq!(evidence.status, LawnPassiveRoleStatus::Revoked);
++    }
++
++    #[test]
++    fn revocation_before_acceptance_cannot_be_revived() {
++        let mut evidence = Evidence::default();
++        assert!(
++            evidence
++                .transition(LawnPassiveRoleStatus::Revoked)
++                .is_some()
++        );
++        assert!(
++            evidence
++                .transition(LawnPassiveRoleStatus::Accepted)
++                .is_none()
++        );
++        assert_eq!(evidence.status, LawnPassiveRoleStatus::Revoked);
++    }
++}
+--- a/src/fast/wayland_outputs/mod.rs
++++ b/src/fast/wayland_outputs/mod.rs
+@@ -264,6 +264,19 @@
+         .then(|| DisplayId::new(u64::from(id.protocol_id())))
+ }
+ 
++/// Resolve token and revision in one borrow, in the native construction turn.
++pub(crate) fn scoped_output(state: &WaylandClientState, token: &WaylandOutputToken,
++    revision: &WaylandOutputRevision) -> Option<wl_output::WlOutput> {
++    if !state.fast_outputs.available() || !revision.is_current()
++        || state.fast_outputs.inventory.revision() != *revision || !token.is_live() {
++        return None;
++    }
++    let display = state.fast_outputs.inventory.resolve(token, |id| native_display(state, id))?;
++    let id: u64 = display.into();
++    state.wl_outputs.iter().find(|(object, output)| u64::from(object.protocol_id()) == id && output.is_alive())
++        .map(|(_, output)| output.clone())
++}
++
+ pub(crate) fn barrier(connection: &DisplayConnection) -> WaylandOutputBarrier {
+     let DisplayConnection::Wayland(connection) = connection else {
+         return Box::pin(future::ready(Err(anyhow::anyhow!(
+--- a/src/fast/wayland_window_init.rs
++++ b/src/fast/wayland_window_init.rs
+@@ -41,6 +41,7 @@
+ /// GPU creation error precedes WaylandWindow::drop, so this temporary owner
+ /// releases them instead. Only successful construction transfers ownership.
+ pub(crate) struct Pending {
++    pub(crate) passive: Option<crate::fast::lawn_shell_host::passive::Role>,
+     surface: Option<WlSurface>,
+     role: Option<WaylandSurfaceState>,
+     parent: Option<WaylandWindowStatePtr>,
+@@ -49,6 +50,7 @@
+ }
+ 
+ pub(crate) struct Parts {
++    pub(crate) passive: Option<crate::fast::lawn_shell_host::passive::Role>,
+     pub(crate) surface: WlSurface,
+     pub(crate) role: WaylandSurfaceState,
+     pub(crate) parent: Option<WaylandWindowStatePtr>,
+@@ -59,6 +61,7 @@
+ impl Pending {
+     pub(crate) fn new(surface: WlSurface, parent: Option<WaylandWindowStatePtr>) -> Self {
+         Self {
++            passive: None,
+             surface: Some(surface),
+             role: None,
+             parent,
+@@ -96,6 +99,7 @@
+         let role = self.role.take().expect("constructed native role");
+         let surface = self.surface.take().expect("constructed native root");
+         Parts {
++            passive: self.passive.take(),
+             surface,
+             role,
+             parent: self.parent.take(),
+@@ -114,6 +118,8 @@
+         if let Some(parent) = &self.parent {
+             parent.state.borrow_mut().children.remove(&surface.id());
+         }
++        // No observation has escaped a failed constructor.
++        drop(self.passive.take());
+         if let Some(mut role) = self.role.take() {
+             role.destroy();
+         }
+--- a/src/linux/platform.rs
++++ b/src/linux/platform.rs
+@@ -860,6 +860,17 @@
+             gpui::WindowBounds::Windowed(_) => {}
+         }
+         Ok(window)
++    }
++
++    #[cfg(feature = "wayland")]
++    fn open_lawn_passive_role(&self, handle: AnyWindowHandle, params: WindowParams, role: gpui::LawnScopedRoleRequest)
++        -> anyhow::Result<Box<dyn PlatformWindow>> {
++        anyhow::ensure!(self.inherited_only.get(), "scoped roots require the supervised renderer");
++        let connection = self.connection.borrow();
++        let DisplayConnection::Wayland(wayland) = &*connection else {
++            anyhow::bail!("scoped Wayland renderer unavailable")
++        };
++        wayland.open_with_lawn_role(handle, params, Some(role))
+     }
+ 
+     fn open_url(&self, url: &str) {
+--- a/src/linux/wayland/client.rs
++++ b/src/linux/wayland/client.rs
+@@ -1327,6 +1327,12 @@
+         handle: AnyWindowHandle,
+         params: WindowParams,
+     ) -> anyhow::Result<Box<dyn PlatformWindow>> {
++        self.open_with_lawn_role(handle, params, None)
++    }
++
++    pub(crate) fn open_with_lawn_role(
++        &self, handle: AnyWindowHandle, params: WindowParams, role: Option<gpui::LawnScopedRoleRequest>
++    ) -> anyhow::Result<Box<dyn PlatformWindow>> {
+         let mut state = self.0.borrow_mut();
+ 
+         // Popups name their parent explicitly. Other kinds are parented to the focused window.
+@@ -1338,6 +1344,8 @@
+                     .find(|window| window.handle() == options.parent)
+                     .cloned()
+                     .ok_or_else(|| anyhow::anyhow!("popup parent window not found"))?;
++                anyhow::ensure!(parent.state.borrow().fast_passive_role.is_none(),
++                    "passive Lawn shell root cannot parent a popup");
+                 // A popup grab must reference a press event or the compositor declines it and
+                 // immediately dismisses the popup, so use the most recent press serial, or no
+                 // grab before any press.
+@@ -1351,6 +1359,7 @@
+                 });
+                 (Some(parent), popup_grab.flatten())
+             }
++            _ if role.is_some() => (None, None),
+             _ => (state.keyboard_focused_window.clone(), None),
+         };
+ 
+@@ -1363,6 +1372,14 @@
+                 .map(|(_, output)| output.clone())
+         });
+         crate::fast::wayland_layer_output::validate(&params, target_output.is_some())?;
++        let scoped = if let Some(request) = role {
++            let exact = crate::fast::wayland_outputs::scoped_output(&state, request.output(), request.revision())
++                .ok_or_else(|| anyhow::anyhow!("scoped Wayland output changed"))?;
++            anyhow::ensure!(Some(&exact) == target_output.as_ref(), "scoped output mismatch");
++            let observer = state.fast_shell_host.clone()
++                .ok_or_else(|| anyhow::anyhow!("scoped Wayland manager unavailable"))?;
++            Some((request, observer))
++        } else { None };
+ 
+         let appearance = state.common.borrow().appearance;
+         let compositor_gpu = state.compositor_gpu.take();
+@@ -1378,6 +1395,7 @@
+             parent,
+             popup_grab,
+             target_output,
++            scoped,
+         )?;
+ 
+         if window.0.toplevel().is_some() {
+--- a/src/linux/wayland/window.rs
++++ b/src/linux/wayland/window.rs
+@@ -104,6 +104,7 @@
+ 
+ pub(crate) struct WaylandWindowState {
+     pub(crate) fast_root_lifetime: gpui::WaylandLifetimeOwner,
++    pub(crate) fast_passive_role: Option<crate::fast::lawn_shell_host::passive::Role>,
+     surface_state: WaylandSurfaceState,
+     parent: Option<WaylandWindowStatePtr>,
+     /// Child surfaces mapped to whether they block this window's input (dialogs
+@@ -600,7 +601,7 @@
+ impl WaylandWindowState {
+     fn new(
+         handle: AnyWindowHandle,
+-        fast_pending: crate::fast::wayland_window_init::Pending,
++        mut fast_pending: crate::fast::wayland_window_init::Pending,
+         appearance: WindowAppearance,
+         client: WaylandClientStatePtr,
+         globals: Globals,
+@@ -656,7 +657,13 @@
+                 .set_max_size(max_texture_size, max_texture_size);
+         }
+ 
++        let fast_root_lifetime = gpui::WaylandLifetimeOwner::default();
++        let original = fast_pending.surface().clone();
++        if let Some(role) = &mut fast_pending.passive {
++            role.bind_surface(&original, fast_root_lifetime.surface(&globals.fast_host))?;
++        }
+         let crate::fast::wayland_window_init::Parts {
++            passive: fast_passive_role,
+             surface,
+             role: surface_state,
+             parent,
+@@ -664,7 +671,8 @@
+             viewport,
+         } = crate::fast::wayland_window_init::Pending::finish(fast_pending);
+         Ok(Self {
+-            fast_root_lifetime: gpui::WaylandLifetimeOwner::default(),
++            fast_root_lifetime,
++            fast_passive_role,
+             fast_composition: crate::fast::composition::wayland::Composition::new(
+                 &globals,
+                 &client,
+@@ -836,6 +844,8 @@
+             background_effects.destroy();
+         }
+ 
++        let passive_retired = state.fast_passive_role.as_mut().and_then(|r| r.retire());
++        drop(state.fast_passive_role.take());
+         state.surface_state.destroy();
+         crate::fast::wayland_window_init::destroy_root(
+             &state.surface,
+@@ -854,6 +864,7 @@
+             .detach();
+         drop(state);
+         drop(fast_retired);
++        drop(passive_retired);
+     }
+ }
+ 
+@@ -877,10 +888,21 @@
+         parent: Option<WaylandWindowStatePtr>,
+         popup_grab: Option<(u32, wl_seat::WlSeat)>,
+         target_output: Option<wl_output::WlOutput>,
++        scoped: Option<(gpui::LawnScopedRoleRequest, crate::fast::lawn_shell_host::Observer)>,
+     ) -> anyhow::Result<(Self, ObjectId)> {
+         let surface = globals.compositor.create_surface(&globals.qh, ());
+         let mut fast_pending =
+             crate::fast::wayland_window_init::Pending::new(surface.clone(), parent);
++        if let Some((request, observer)) = scoped {
++            let output = target_output.as_ref().ok_or_else(|| anyhow::anyhow!("missing scoped output"))?;
++            fast_pending.passive = Some(crate::fast::lawn_shell_host::passive::prepare(
++                &observer, &globals.fast_host, &request, &surface, output, &globals.qh)?);
++            // Must precede the very first surface commit, including the
++            // bufferless LayerShell configure handshake. None means full input.
++            let empty = globals.compositor.create_region(&globals.qh, ());
++            surface.set_input_region(Some(&empty));
++            empty.destroy();
++        }
+         let surface_state = WaylandSurfaceState::new(
+             &surface,
+             &globals,
+@@ -2146,6 +2168,11 @@
+         crate::fast::wayland_lifecycle::surface(self)
+     }
+ 
++    fn lawn_passive_role_observation(&self) -> Option<gpui::LawnPassiveRoleObservation> {
++        let root = self.wayland_surface_observation()?;
++        self.borrow().fast_passive_role.as_ref()?.observe(&root)
++    }
++
+     fn layer_surface_configure(&self) -> gpui::LayerSurfaceConfigureStatus {
+         self.borrow()
+             .layer_configure
+@@ -2180,10 +2207,12 @@
+     }
+ 
+     fn enable_window_composition(&self) -> anyhow::Result<()> {
++        anyhow::ensure!(self.borrow().fast_passive_role.is_none(), "passive Lawn root cannot have native children");
+         crate::fast::composition::wayland::enable_window_composition(self)
+     }
+ 
+     fn create_native_surface(&self) -> anyhow::Result<Rc<dyn gpui::PlatformSurfaceAttachment>> {
++        anyhow::ensure!(self.borrow().fast_passive_role.is_none(), "passive Lawn root cannot have native children");
+         crate::fast::composition::wayland::create_native_surface(self)
+     }
+ 
+@@ -2191,11 +2220,12 @@
+         &self,
+         fast_surfaces: &[gpui::PlatformCompositionSurface],
+     ) -> anyhow::Result<()> {
++        anyhow::ensure!(self.borrow().fast_passive_role.is_none(), "passive Lawn root cannot have native children");
+         crate::fast::composition::wayland::set_composition_order(self, fast_surfaces)
+     }
+ 
+     fn popup_host(&self) -> Option<&dyn gpui::PlatformPopupHost> {
+-        Some(self)
++        self.borrow().fast_passive_role.is_none().then_some(self)
+     }
+ 
+     fn schedule_frame(&self) {
+@@ -2254,6 +2284,7 @@
+ 
+     fn set_exclusive_zone(&self, zone: Pixels) {
+         let state = self.borrow();
++        if state.fast_passive_role.is_some() { return; }
+         if state
+             .surface_state
+             .set_exclusive_zone(f32::from(zone) as i32)
+@@ -2266,6 +2297,7 @@
+ 
+     fn set_exclusive_edge(&self, edge: Anchor) {
+         let state = self.borrow();
++        if state.fast_passive_role.is_some() { return; }
+         if state.surface_state.set_exclusive_edge(edge) {
+             // Commit to apply it immediately, otherwise it only takes effect
+             // on the next frame.
+@@ -2275,6 +2307,7 @@
+ 
+     fn set_input_region(&self, region: Option<&[Bounds<Pixels>]>) {
+         let state = self.borrow();
++        if state.fast_passive_role.is_some() { return; }
+         match region {
+             // No region means the whole surface receives input.
+             None => state.surface.set_input_region(None),

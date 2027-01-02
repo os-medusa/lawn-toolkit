@@ -1,0 +1,462 @@
+--- a/src/app.rs
++++ b/src/app.rs
+@@ -1802,10 +1802,19 @@
+         options: crate::WindowOptions,
+         build_root_view: impl FnOnce(&mut Window, &mut App) -> Entity<V>,
+     ) -> anyhow::Result<WindowHandle<V>> {
++        self.open_window_sync_with_role(options, None, build_root_view)
++    }
++
++    pub(crate) fn open_window_sync_with_role<V: 'static + Render>(
++        &mut self,
++        options: crate::WindowOptions,
++        scoped: Option<crate::LawnScopedRoleRequest>,
++        build_root_view: impl FnOnce(&mut Window, &mut App) -> Entity<V>,
++    ) -> anyhow::Result<WindowHandle<V>> {
+         self.update(|cx| {
+             let id = cx.windows.insert(None);
+             let handle = WindowHandle::new(id);
+-            match Window::new(handle.into(), options, cx) {
++            match Window::new(handle.into(), options, scoped, cx) {
+                 Ok(mut window) => {
+                     cx.window_update_stack.push(WindowUpdateEntry {
+                         window_id: id,
+--- /dev/null
++++ b/src/fast/lawn_passive_role.rs
+@@ -0,0 +1,353 @@
++//! Passive, scoped LayerShell setup on the current renderer. The compositor
++//! decides whether a prepared root is accepted. No input, output reservation,
++//! service child or presentation receipt is granted by this interface.
++use super::wayland_lifecycle::Lifetime;
++use crate::{
++    LawnShellHostObservation, LawnShellHostStatus, WaylandConnectionRoute, WaylandLifetimeOwner,
++    WaylandOutputRevision, WaylandOutputToken, WaylandSurfaceObservation, Window,
++};
++use std::{fmt, future::Future, sync::Arc};
++
++/// The two independent component associations. Never inferred from a namespace.
++#[derive(Clone, Copy, Debug, Eq, PartialEq)]
++pub enum LawnPassiveRoleKind {
++    /// Passive panel root.
++    Panel,
++    /// Passive dock root.
++    Dock,
++}
++
++/// Server-observed status of a single passive role (not a frame or input grant).
++#[derive(Clone, Copy, Debug, Eq, PartialEq)]
++pub enum LawnPassiveRoleStatus {
++    /// Preparation was sent; the server has not accepted the root.
++    Pending,
++    /// Server accepted this exact passive root.
++    Accepted,
++    /// This role is terminal.
++    Revoked,
++}
++
++/// Internal transport parameters of one exact typed native request.
++#[doc(hidden)]
++#[derive(Clone, Debug)]
++pub struct LawnScopedRoleRequest {
++    kind: LawnPassiveRoleKind,
++    host: LawnShellHostObservation,
++    output: WaylandOutputToken,
++    revision: WaylandOutputRevision,
++}
++
++impl LawnScopedRoleRequest {
++    /// Component chosen explicitly, never derived from a string.
++    pub fn kind(&self) -> LawnPassiveRoleKind {
++        self.kind
++    }
++    /// Original manager revision.
++    pub fn host(&self) -> &LawnShellHostObservation {
++        &self.host
++    }
++    /// Exact native output binding.
++    pub fn output(&self) -> &WaylandOutputToken {
++        &self.output
++    }
++    /// Original output inventory.
++    pub fn revision(&self) -> &WaylandOutputRevision {
++        &self.revision
++    }
++    fn current(&self) -> bool {
++        self.host.status() == Some(LawnShellHostStatus::Current)
++            && self.host.connection().route() == Some(WaylandConnectionRoute::InheritedSocket)
++            && self.output.is_live()
++            && self.revision.is_current()
++    }
++}
++
++/// A passive role's native revision on its original root/manager/output.
++/// Holders cannot keep those native objects alive. Re-read after invalidation.
++#[derive(Clone)]
++pub struct LawnPassiveRoleObservation {
++    life: Lifetime,
++    request: LawnScopedRoleRequest,
++    surface: WaylandSurfaceObservation,
++    status: LawnPassiveRoleStatus,
++    healthy: Arc<dyn Fn() -> bool + Send + Sync>,
++}
++impl LawnPassiveRoleObservation {
++    /// The component associated with this root.
++    pub fn kind(&self) -> LawnPassiveRoleKind {
++        self.request.kind()
++    }
++    /// Exact native root.
++    pub fn surface(&self) -> &WaylandSurfaceObservation {
++        &self.surface
++    }
++    /// Exact original manager.
++    pub fn host(&self) -> &LawnShellHostObservation {
++        self.request.host()
++    }
++    /// The requested output binding and inventory, not a display identifier.
++    pub fn output(&self) -> (&WaylandOutputToken, &WaylandOutputRevision) {
++        (self.request.output(), self.request.revision())
++    }
++    /// Only current revisions expose a status.
++    pub fn status(&self) -> Option<LawnPassiveRoleStatus> {
++        (self.life.is_current()
++            && self.request.current()
++            && self.surface.is_current()
++            && self.surface.connection() == self.host().connection()
++            && (self.healthy)())
++        .then_some(self.status)
++    }
++    /// Resolves on role, host, root or inventory invalidation, including if
++    /// invalidation has already happened. Recheck status before every use.
++    pub fn invalidated(&self) -> impl Future<Output = ()> + use<> {
++        let this = self.clone();
++        async move {
++            if matches!(this.status(), None | Some(LawnPassiveRoleStatus::Revoked)) {
++                return;
++            }
++            use futures::FutureExt as _;
++            futures::select_biased! {
++                _ = this.life.invalidated().fuse() => {},
++                _ = this.host().invalidated().fuse() => {},
++                _ = this.surface.retired().fuse() => {},
++                _ = this.request.revision().invalidated().fuse() => {},
++            }
++        }
++    }
++}
++impl fmt::Debug for LawnPassiveRoleObservation {
++    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
++        f.debug_struct("LawnPassiveRoleObservation")
++            .field("kind", &self.kind())
++            .field("status", &self.status())
++            .finish_non_exhaustive()
++    }
++}
++impl WaylandLifetimeOwner {
++    /// Records a native, role-specific revision; platform backend seam only.
++    #[doc(hidden)]
++    pub fn lawn_passive_role(
++        &self,
++        request: &LawnScopedRoleRequest,
++        surface: &WaylandSurfaceObservation,
++        status: LawnPassiveRoleStatus,
++        healthy: impl Fn() -> bool + Send + Sync + 'static,
++    ) -> LawnPassiveRoleObservation {
++        LawnPassiveRoleObservation {
++            life: self.lifetime(),
++            request: request.clone(),
++            surface: surface.clone(),
++            status,
++            healthy: Arc::new(healthy),
++        }
++    }
++}
++impl Window {
++    /// Read only the role of this actual platform window.
++    pub fn lawn_passive_role_observation(&self) -> Option<LawnPassiveRoleObservation> {
++        self.platform_window.lawn_passive_role_observation()
++    }
++}
++
++#[cfg(all(any(target_os = "linux", target_os = "freebsd"), feature = "wayland"))]
++mod open {
++    use super::*;
++    use crate::{
++        App, AsyncApp, Entity, Render, Task, WindowBounds, WindowHandle, WindowKind, WindowOptions,
++        layer_shell::*,
++    };
++    use anyhow::{Result, ensure};
++
++    fn passive(options: &WindowOptions, kind: LawnPassiveRoleKind) -> bool {
++        let WindowKind::LayerShell(layer) = &options.kind else {
++            return false;
++        };
++        let Some(WindowBounds::Windowed(bounds)) = options.window_bounds else {
++            return false;
++        };
++        let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
++        let (a, lr, tb) = (
++            layer.anchor,
++            Anchor::LEFT | Anchor::RIGHT,
++            Anchor::TOP | Anchor::BOTTOM,
++        );
++        !options.focus
++            && options.show
++            && layer.layer == Layer::Top
++            && layer.keyboard_interactivity == KeyboardInteractivity::None
++            && layer.exclusive_zone.is_none_or(|z| f32::from(z) == 0.0)
++            && layer.exclusive_edge.is_none()
++            && w.is_finite()
++            && h.is_finite()
++            && w >= 0.
++            && h >= 0.
++            && (w > 0. || a.contains(lr))
++            && (h > 0. || a.contains(tb))
++            && match kind {
++                LawnPassiveRoleKind::Panel => a == (Anchor::TOP | lr),
++                LawnPassiveRoleKind::Dock => [
++                    Anchor::BOTTOM,
++                    Anchor::BOTTOM | lr,
++                    Anchor::LEFT,
++                    Anchor::LEFT | tb,
++                    Anchor::RIGHT,
++                    Anchor::RIGHT | tb,
++                ]
++                .contains(&a),
++            }
++    }
++
++    #[cfg(test)]
++    mod tests {
++        use super::*;
++        use crate::{Bounds, Point, Size, px};
++        #[test]
++        fn passive_window_requires_exact_role_shape_without_input_or_reservation() {
++            let build = |anchor| WindowOptions {
++                window_bounds: Some(WindowBounds::Windowed(Bounds {
++                    origin: Point::default(),
++                    size: Size {
++                        width: px(100.),
++                        height: px(30.),
++                    },
++                })),
++                kind: WindowKind::LayerShell(LayerShellOptions {
++                    anchor,
++                    layer: Layer::Top,
++                    keyboard_interactivity: KeyboardInteractivity::None,
++                    ..Default::default()
++                }),
++                show: true,
++                focus: false,
++                ..Default::default()
++            };
++            let panel = Anchor::TOP | Anchor::LEFT | Anchor::RIGHT;
++            assert!(passive(&build(panel), LawnPassiveRoleKind::Panel));
++            assert!(!passive(&build(panel), LawnPassiveRoleKind::Dock));
++            assert!(passive(&build(Anchor::BOTTOM), LawnPassiveRoleKind::Dock));
++            assert!(!passive(&build(Anchor::BOTTOM), LawnPassiveRoleKind::Panel));
++            let mut options = build(panel);
++            options.focus = true;
++            assert!(!passive(&options, LawnPassiveRoleKind::Panel));
++            options.focus = false;
++            let WindowKind::LayerShell(layer) = &mut options.kind else {
++                unreachable!()
++            };
++            layer.exclusive_zone = Some(px(30.));
++            assert!(!passive(&options, LawnPassiveRoleKind::Panel));
++        }
++    }
++
++    /// One owner's proposed placement for a passive root. It carries observations,
++    /// not authority; the backend checks them again before the native request.
++    pub struct LawnPassiveWindow {
++        /// Which of the two typed server constructors to use.
++        pub kind: LawnPassiveRoleKind,
++        /// Exact original scoped host.
++        pub host: LawnShellHostObservation,
++        /// Exact output and input to the inventory barrier.
++        pub output: WaylandOutputToken,
++        /// Original inventory revision.
++        pub revision: WaylandOutputRevision,
++        /// LayerShell shape, checked independently of namespace or application ID.
++        pub options: WindowOptions,
++    }
++
++    impl App {
++        /// Prepare the owner-selected virgin Panel or Dock root and open a passive
++        /// LayerShell window. The closure runs in the actual opening turn so a
++        /// withdrawn output mapping cannot launch a queued request. Opening a
++        /// window does not prove role acceptance, presentation or installed input.
++        pub fn open_lawn_passive_role<V: 'static + Render>(
++            &mut self,
++            prepare: impl FnOnce(&App) -> Result<LawnPassiveWindow> + 'static,
++            build: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static,
++        ) -> Task<Result<WindowHandle<V>>> {
++            if self.quitting {
++                return Task::ready(Err(anyhow::anyhow!("app is quitting")));
++            }
++            self.spawn(async move |cx: &mut AsyncApp| {
++                cx.update(|cx| {
++                    ensure!(!cx.quitting, "app is quitting");
++                    let LawnPassiveWindow {
++                        kind,
++                        host,
++                        output,
++                        revision,
++                        mut options,
++                    } = prepare(cx)?;
++                    let request = LawnScopedRoleRequest {
++                        kind,
++                        host,
++                        output,
++                        revision,
++                    };
++                    ensure!(
++                        !cx.quitting
++                            && request.current()
++                            && cx.lawn_shell_host_observation().as_ref() == Some(request.host())
++                            && cx.wayland_output_revision().as_ref() == Some(request.revision()),
++                        "scoped Wayland host or output changed"
++                    );
++                    ensure!(
++                        passive(&options, kind),
++                        "passive LayerShell configuration required"
++                    );
++                    let id = cx
++                        .platform
++                        .resolve_wayland_output(request.output())
++                        .ok_or_else(|| anyhow::anyhow!("requested Wayland output unavailable"))?;
++                    ensure!(
++                        options.display_id.is_none_or(|expected| expected == id),
++                        "conflicting display"
++                    );
++                    options.display_id = Some(id);
++                    cx.open_window_sync_with_role(options, Some(request), build)
++                })
++            })
++        }
++    }
++}
++
++#[cfg(test)]
++mod lifetime_tests {
++    use super::*;
++    use crate::{WaylandOutputOwner, WaylandOutputRevisionOwner};
++
++    #[test]
++    fn acceptance_expires_with_original_manager_and_never_revives() {
++        let renderer = WaylandLifetimeOwner::default();
++        let r =
++            renderer.connection_with_route(|| true, Some(WaylandConnectionRoute::InheritedSocket));
++        let mut manager = WaylandLifetimeOwner::default();
++        let host = manager.lawn_shell_host(&r, LawnShellHostStatus::Current, || true);
++        let output = WaylandOutputOwner::new();
++        let revision = WaylandOutputRevisionOwner::new();
++        let request = LawnScopedRoleRequest {
++            kind: LawnPassiveRoleKind::Panel,
++            host,
++            output: output.token(),
++            revision: revision.revision(),
++        };
++        let root = WaylandLifetimeOwner::default();
++        let role = WaylandLifetimeOwner::default();
++        let observation = role.lawn_passive_role(
++            &request,
++            &root.surface(&r),
++            LawnPassiveRoleStatus::Accepted,
++            || true,
++        );
++        assert_eq!(observation.status(), Some(LawnPassiveRoleStatus::Accepted));
++        drop(manager.retire());
++        assert_eq!(observation.status(), None);
++        futures::executor::block_on(observation.invalidated());
++        let next = WaylandLifetimeOwner::default();
++        let _replacement = next.lawn_shell_host(&r, LawnShellHostStatus::Current, || true);
++        assert_eq!(observation.status(), None);
++    }
++}
++
++#[cfg(all(any(target_os = "linux", target_os = "freebsd"), feature = "wayland"))]
++pub use open::LawnPassiveWindow;
+--- a/src/fast/mod.rs
++++ b/src/fast/mod.rs
+@@ -33,6 +33,7 @@
+ pub(crate) mod interactivity;
+ pub(crate) mod lawn_display_instance;
+ pub(crate) mod lawn_shell_host;
++pub(crate) mod lawn_passive_role;
+ pub(crate) mod layer_surface_configure;
+ pub(crate) mod layers;
+ pub(crate) mod layout;
+--- a/src/gpui.rs
++++ b/src/gpui.rs
+@@ -158,6 +158,9 @@
+ 
+ pub use fast::lawn_display_instance::LawnDisplayInstanceObservation;
+ pub use fast::lawn_shell_host::{LawnShellHostObservation, LawnShellHostStatus};
++#[cfg(all(any(target_os="linux", target_os="freebsd"),feature="wayland"))]
++pub use fast::lawn_passive_role::LawnPassiveWindow;
++pub use fast::lawn_passive_role::{LawnPassiveRoleKind, LawnPassiveRoleStatus, LawnPassiveRoleObservation, LawnScopedRoleRequest};
+ 
+ #[doc(hidden)]
+ pub use fast::layer_surface_configure::LayerSurfaceConfigureOwner;
+--- a/src/platform.rs
++++ b/src/platform.rs
+@@ -437,6 +437,13 @@
+         options: WindowParams,
+     ) -> anyhow::Result<Box<dyn PlatformWindow>>;
+ 
++    /// A distinct typed native path; unsupported backends must not open an
++    /// ordinary window in place of a scoped root.
++    fn open_lawn_passive_role(&self, _: AnyWindowHandle, _: WindowParams, _: crate::LawnScopedRoleRequest)
++        -> anyhow::Result<Box<dyn PlatformWindow>> {
++        anyhow::bail!("scoped Lawn roles unavailable")
++    }
++
+     /// Returns the appearance of the application's windows.
+     fn window_appearance(&self) -> WindowAppearance;
+ 
+@@ -1369,6 +1376,9 @@
+     ) -> Option<crate::fast::wayland_lifecycle::WaylandSurfaceObservation> {
+         None
+     }
++    fn lawn_passive_role_observation(&self) -> Option<crate::LawnPassiveRoleObservation> {
++        None
++    }
+     /// Native layer-shell configure observation, if supported.
+     #[doc(hidden)]
+     fn layer_surface_configure(&self) -> crate::LayerSurfaceConfigureStatus {
+--- a/src/window.rs
++++ b/src/window.rs
+@@ -1990,6 +1990,7 @@
+     pub(crate) fn new(
+         handle: AnyWindowHandle,
+         options: WindowOptions,
++        scoped: Option<crate::LawnScopedRoleRequest>,
+         cx: &mut App,
+     ) -> Result<Self> {
+         let WindowOptions {
+@@ -2044,9 +2045,7 @@
+                 .map(Window::window_bounds);
+             default_bounds(active_window_bounds, display.as_deref())
+         });
+-        let mut platform_window = cx.platform.open_window(
+-            handle,
+-            WindowParams {
++        let params = WindowParams {
+                 window_bounds,
+                 titlebar,
+                 kind,
+@@ -2064,8 +2063,11 @@
+                 tabbing_identifier,
+                 #[cfg(target_os = "macos")]
+                 use_display_p3,
+-            },
+-        )?;
++        };
++        let mut platform_window = match scoped {
++            Some(role) => cx.platform.open_lawn_passive_role(handle, params, role)?,
++            None => cx.platform.open_window(handle, params)?,
++        };
+ 
+         let tab_bar_visible = platform_window.tab_bar_visible();
+         SystemWindowTabController::init_visible(cx, tab_bar_visible);

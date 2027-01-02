@@ -58,6 +58,12 @@ INHERITED_STARTUP_CHECKSUMS = {
 }
 
 
+PASSIVE_ROLE_CHECKSUMS = {
+    "gpui-fast": "8f568ff57f520beca4518c4633fd1cb6ae77744ce9b0aaa475abce18b1d8abf8",
+    "gpui-fast-linux": "d70f55a57429b7bca04b7dae1d775f6654bfa73ba6830f52a4c46d915202a044",
+}
+
+
 def prepare(destination, archives):
     destination = destination.absolute()
     if destination.exists() or destination.is_symlink():
@@ -106,6 +112,12 @@ def prepare(destination, archives):
                 local = (ROOT / "patches" / f"{dirname}-inherited-startup.patch").read_bytes()
                 if hashlib.sha256(local).hexdigest() != INHERITED_STARTUP_CHECKSUMS[name]:
                     raise ValueError(f"unexpected inherited startup patch checksum: {name} {VERSION}")
+                subprocess.run(["patch", "--batch", "--forward", "--fuzz=0", "-p1"],
+                               cwd=staging / dirname, input=local, check=True)
+            if name in PASSIVE_ROLE_CHECKSUMS:
+                local = (ROOT / "patches" / f"{dirname}-passive-role.patch").read_bytes()
+                if hashlib.sha256(local).hexdigest() != PASSIVE_ROLE_CHECKSUMS[name]:
+                    raise ValueError(f"unexpected passive role patch checksum: {name} {VERSION}")
                 subprocess.run(["patch", "--batch", "--forward", "--fuzz=0", "-p1"],
                                cwd=staging / dirname, input=local, check=True)
             path = json.dumps(str(destination / dirname), ensure_ascii=False)
