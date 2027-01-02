@@ -1,0 +1,1080 @@
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -53,6 +53,7 @@
+     "wayland-cursor",
+     "wayland-protocols",
+     "dep:wayland-scanner",
++    "dep:bitflags",
+     "wayland-protocols-plasma",
+     "wayland-protocols-wlr",
+     "filedescriptor",
+@@ -111,6 +112,10 @@
+ [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies.bytemuck]
+ version = "1"
+ 
++[target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies.bitflags]
++version = "2.6.0"
++optional = true
++
+ [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies.calloop]
+ version = "0.14.3"
+ 
+--- a/Cargo.toml.orig
++++ b/Cargo.toml.orig
+@@ -23,7 +23,7 @@
+ [features]
+ default = ["wayland", "x11"]
+ test-support = ["gpui/test-support"]
+-wayland = ["dep:accesskit_unix", "gpui_renderer_wgpu", "ashpd/wayland", "calloop-wayland-source", "wayland-backend", "wayland-client", "wayland-cursor", "wayland-protocols", "dep:wayland-scanner", "wayland-protocols-plasma", "wayland-protocols-wlr", "filedescriptor", "memmap2", "xkbcommon", "open", "gpui/wayland", "uuid/v5"]
++wayland = ["dep:accesskit_unix", "gpui_renderer_wgpu", "ashpd/wayland", "calloop-wayland-source", "wayland-backend", "wayland-client", "wayland-cursor", "wayland-protocols", "dep:wayland-scanner", "dep:bitflags", "wayland-protocols-plasma", "wayland-protocols-wlr", "filedescriptor", "memmap2", "xkbcommon", "open", "gpui/wayland", "uuid/v5"]
+ x11 = ["dep:accesskit_unix", "gpui_renderer_wgpu", "ashpd", "as-raw-xcb-connection", "x11rb", "xkbcommon/x11", "xim", "open"]
+ 
+ [target."cfg(any(target_os = \"linux\", target_os = \"freebsd\"))".dependencies]
+@@ -42,6 +42,10 @@
+ 
+ [target."cfg(any(target_os = \"linux\", target_os = \"freebsd\"))".dependencies.async-process]
+ version = "2.6"
++
++[target."cfg(any(target_os = \"linux\", target_os = \"freebsd\"))".dependencies.bitflags]
++version = "2.6.0"
++optional = true
+ 
+ [target."cfg(any(target_os = \"linux\", target_os = \"freebsd\"))".dependencies.bytemuck]
+ version = "1"
+--- /dev/null
++++ b/src/fast/lawn_shell_host/cutefish-global-menu-v1.xml
+@@ -0,0 +1,90 @@
++<?xml version="1.0" encoding="UTF-8"?>
++<protocol name="cutefish_global_menu_v1">
++  <copyright>Copyright 2026 Lawn contributors. SPDX-License-Identifier: BSD-3-Clause.</copyright>
++  <interface name="cutefish_global_menu_v1" version="1">
++    <description summary="trusted external Panel's focused native application menu">
++      Consumer-only companion to cutefish_main_menu_manager_v1 and existing
++      GTK/D-Bus application menu import. Available only on the compositor's
++      supervised Panel connection. This does not grant capture, clipboard,
++      window placement, arbitrary D-Bus actions, or application enumeration.
++      The application remains the owner of its menu and all menu actions.
++
++      The compositor replaces the complete snapshot atomically using begin,
++      zero or more item events, and done. Discard the prior snapshot on done.
++      A serial identifies one snapshot; only its reachable items are valid
++      action targets. Ignore stale activation_requested events. The root is
++      implicit id 0. Parent ids and per-parent positions encode hierarchy.
++      Empty title/menu means no focused menu, including secure/sleep states.
++      If limited is nonzero, the menu exceeded server bounds; no items or
++      actions are provided for that snapshot. Unloaded submenu children may
++      appear in a later snapshot after open. The panel draws its own popup.
++      Closing, focus change, disconnect or lock balances opened submenus.
++      Opening may be driven by hover, app request or pointer interaction and
++      only prepares/displays a submenu. Leaf activation additionally requires
++      a one-use pointer-button press or touch-down serial delivered to this
++      Panel's visible layer surface or its associated popup after this
++      snapshot revision. Keyboard activation is not supported in version 1.
++    </description>
++    <request name="destroy" type="destructor"/>
++    <request name="open">
++      <description summary="prepare and open a visible enabled submenu"/>
++      <arg name="revision" type="uint"/>
++      <arg name="id" type="int"/>
++    </request>
++    <request name="close">
++      <description summary="close an opened submenu and its descendants"/>
++      <arg name="revision" type="uint"/>
++      <arg name="id" type="int"/>
++    </request>
++    <request name="activate">
++      <description summary="invoke a current visible enabled leaf with actual Panel input"/>
++      <arg name="revision" type="uint"/>
++      <arg name="id" type="int"/>
++      <arg name="serial" type="uint" summary="fresh pointer press or touch down"/>
++    </request>
++    <enum name="item_flags" bitfield="true">
++      <entry name="enabled" value="1"/>
++      <entry name="visible" value="2"/>
++      <entry name="separator" value="4"/>
++      <entry name="submenu" value="8"/>
++      <entry name="children_loaded" value="16"/>
++    </enum>
++    <enum name="role">
++      <entry name="none" value="0"/>
++      <entry name="application" value="1"/>
++      <entry name="windows" value="2"/>
++      <entry name="help" value="3"/>
++      <entry name="services" value="4"/>
++    </enum>
++    <enum name="toggle">
++      <entry name="none" value="0"/>
++      <entry name="checkmark" value="1"/>
++      <entry name="radio" value="2"/>
++    </enum>
++    <event name="begin">
++      <arg name="revision" type="uint"/>
++      <arg name="title" type="string"/>
++      <arg name="has_menu" type="uint"/>
++      <arg name="limited" type="uint"/>
++    </event>
++    <event name="item">
++      <description summary="one item (raw mnemonic label and display-only shortcut text)"/>
++      <arg name="id" type="int"/>
++      <arg name="parent" type="int"/>
++      <arg name="position" type="uint"/>
++      <arg name="label" type="string"/>
++      <arg name="icon_name" type="string"/>
++      <arg name="shortcut" type="string"/>
++      <arg name="flags" type="uint"/>
++      <arg name="role" type="uint"/>
++      <arg name="toggle" type="uint"/>
++      <arg name="toggle_state" type="int"/>
++    </event>
++    <event name="done"><arg name="revision" type="uint"/></event>
++    <event name="activation_requested">
++      <description summary="application requests display of a top-level menu"/>
++      <arg name="revision" type="uint"/>
++      <arg name="id" type="int"/>
++    </event>
++  </interface>
++</protocol>
+--- /dev/null
++++ b/src/fast/lawn_shell_host/cutefish-panel-appearance-v1.xml
+@@ -0,0 +1,34 @@
++<?xml version="1.0" encoding="UTF-8"?>
++<protocol name="cutefish_panel_appearance_v1">
++  <copyright>SPDX-License-Identifier: BSD-3-Clause</copyright>
++  <interface name="cutefish_panel_appearance_v1" version="1">
++    <description summary="trusted shell appearance snapshots">
++      Only the compositor-supervised Panel connection may use this interface.
++      Each group of state events followed by done is a complete replacement
++      of the previous snapshot. An empty snapshot clears all state, including
++      when the session is no longer active. Output names match wl_output.name.
++      No wallpaper pixels, foreign surfaces or window identifiers are exposed.
++      Fill and gradient colors are straight ARGB8888; a gradient goes from
++      gradient_argb at its top edge to transparent at its bottom edge.
++    </description>
++    <enum name="flag" bitfield="true">
++      <entry name="light_contents" value="1"/>
++      <entry name="maximized" value="2"/>
++      <entry name="fullscreen" value="4"/>
++      <entry name="blur_allowed" value="8"/>
++      <entry name="wallpaper_valid" value="16"/>
++      <entry name="has_gradient" value="32"/>
++    </enum>
++    <request name="destroy" type="destructor"/>
++    <event name="state">
++      <arg name="output" type="string"/>
++      <arg name="flags" type="uint" enum="flag"/>
++      <arg name="fill_argb" type="uint"/>
++      <arg name="gradient_argb" type="uint"/>
++    </event>
++    <event name="done">
++      <arg name="revision_hi" type="uint"/>
++      <arg name="revision_lo" type="uint"/>
++    </event>
++  </interface>
++</protocol>
+--- /dev/null
++++ b/src/fast/lawn_shell_host/lawn-dock-preview-v1.xml
+@@ -0,0 +1,41 @@
++<?xml version="1.0" encoding="UTF-8"?>
++<protocol name="lawn_dock_preview_v1">
++  <copyright>Copyright 2026 Lawn contributors. SPDX-License-Identifier: BSD-3-Clause</copyright>
++  <interface name="lawn_dock_preview_manager_v1" version="1">
++    <description summary="minimized task thumbnails for the supervised dock">
++      Not an image-capture grant. The target must be one of the calling
++      Dock's current task handles on the same output as its mapped layer.
++      No output, live, cursor or arbitrary surface capture is provided.
++    </description>
++    <request name="destroy" type="destructor"/>
++    <request name="show">
++      <description summary="express a visible minimized slot's interest">
++        Destroy when the slot, layer or assigned output is no longer visible.
++        An unavailable bitmap is represented by the application's own icon.
++      </description>
++      <arg name="id" type="new_id" interface="lawn_dock_preview_v1"/>
++      <arg name="handle" type="object" interface="ext_foreign_toplevel_handle_v1"/>
++      <arg name="layer" type="object" interface="wl_surface"/>
++    </request>
++  </interface>
++  <interface name="lawn_dock_preview_v1" version="1">
++    <request name="destroy" type="destructor"/>
++    <event name="image">
++      <description summary="a sealed single-frame snapshot of only this window">
++        Premultiplied RGBA8, top down, tightly packed. Width and height at
++        most 192. Read from offset zero. Never persist or reuse across slots.
++        At most one image is delivered per visibility interval.
++      </description>
++      <arg name="pixels" type="fd"/><arg name="width" type="uint"/><arg name="height" type="uint"/>
++    </event>
++    <event name="withdrawn">
++      <description summary="forget the image immediately; retain the slot">
++        A compositor-hidden Dock receives no image. A new image may follow
++        when the very same slot is visible again. Never poll.
++      </description>
++    </event>
++    <event name="closed">
++      <description summary="forget received pixels and destroy the subscription"/>
++    </event>
++  </interface>
++</protocol>
+--- /dev/null
++++ b/src/fast/lawn_shell_host/lawn-shell-role-v1.xml
+@@ -0,0 +1,108 @@
++<?xml version="1.0" encoding="UTF-8"?>
++<protocol name="lawn_shell_role_v1">
++  <copyright>SPDX-License-Identifier: BSD-3-Clause</copyright>
++  <description summary="scoped observations for the supervised unified Shell">
++    This protocol has no registered global until the complete unified-host
++    path and its role-specific operation bindings are available. A role
++    request, public labels, and receipt of a manager do not grant authority.
++    Existing separate Dock and Panel protocol paths are unchanged.
++  </description>
++
++  <interface name="lawn_shell_role_manager_v1" version="1">
++    <description summary="observe one verified unified host lifetime">
++      Restricted to the existing verified unified supervisor connection.
++      The host observation has no component, input, presentation or capture
++      authority. A newly current host scope never revives a retired role.
++    </description>
++    <request name="destroy" type="destructor"/>
++    <request name="prepare_panel_role">
++      <description summary="prepare a passive virgin Panel root">
++        Before constructing the native layer role, identify the actual
++        virgin root and its explicit output on this same connection. This
++        starts a pending association only; the compositor enforces passive
++        bootstrap until the real configured and mapped commit is accepted.
++      </description>
++      <arg name="id" type="new_id" interface="lawn_panel_role_v1"/>
++      <arg name="root" type="object" interface="wl_surface"/>
++      <arg name="output" type="object" interface="wl_output"/>
++    </request>
++    <request name="prepare_dock_role">
++      <description summary="prepare a passive virgin Dock root">
++        Same pre-role passive bootstrap contract, on a distinct actual
++        root with the existing Dock layer-shape conditions.
++      </description>
++      <arg name="id" type="new_id" interface="lawn_dock_role_v1"/>
++      <arg name="root" type="object" interface="wl_surface"/>
++      <arg name="output" type="object" interface="wl_output"/>
++    </request>
++    <event name="host_current">
++      <description summary="current verified ordinary host scope"/>
++    </event>
++    <event name="host_inactive">
++      <description summary="discard all component scope observations"/>
++    </event>
++    <event name="retired">
++      <description summary="terminal host retirement"/>
++    </event>
++  </interface>
++
++  <interface name="lawn_panel_role_v1" version="1">
++    <description summary="one exact Panel association">
++      Accepted refers to this root's actual current association only.
++      Existing role-specific owners still check each action and outgoing
++      observation. No input or presentation authority is conferred.
++    </description>
++    <request name="destroy" type="destructor"/>
++    <request name="get_global_menu">
++      <arg name="id" type="new_id" interface="cutefish_global_menu_v1"/>
++    </request>
++    <request name="get_appearance">
++      <arg name="id" type="new_id" interface="cutefish_panel_appearance_v1"/>
++    </request>
++    <request name="get_status_host">
++      <arg name="id" type="new_id" interface="lawn_status_host_v1"/>
++    </request>
++    <event name="accepted">
++      <description summary="current exact root association accepted"/>
++    </event>
++    <event name="revoked">
++      <description summary="terminal role and child retirement"/>
++    </event>
++  </interface>
++
++  <interface name="lawn_dock_role_v1" version="1">
++    <description summary="one exact Dock association">
++      Accepted refers to this root's actual current association only.
++      It neither creates a task, an input serial, nor a capture grant.
++      All role children belong to the same current inventory lineage.
++    </description>
++    <request name="destroy" type="destructor"/>
++    <request name="get_toplevel_list">
++      <arg name="id" type="new_id" interface="ext_foreign_toplevel_list_v1"/>
++    </request>
++    <request name="get_preview_manager">
++      <arg name="id" type="new_id" interface="lawn_dock_preview_manager_v1"/>
++    </request>
++    <event name="accepted">
++      <description summary="current exact root association accepted"/>
++    </event>
++    <event name="revoked">
++      <description summary="terminal role and child retirement"/>
++    </event>
++  </interface>
++
++  <interface name="lawn_shell_dock_task_factory_v1" version="3">
++    <description summary="typed Dock task manager constructor">
++      Restricted to the same verified unified supervisor connection;
++      binding this factory has no data or role effect. Only a current
++      accepted Dock association can create its existing version-3 task
++      manager. Versions below 3 have no constructor. This is not a
++      generic interface binder or an alternate task inventory.
++    </description>
++    <request name="destroy" type="destructor"/>
++    <request name="get_task_manager" since="3">
++      <arg name="role" type="object" interface="lawn_dock_role_v1"/>
++      <arg name="id" type="new_id" interface="lawn_toplevel_task_manager_v1"/>
++    </request>
++  </interface>
++</protocol>
+--- /dev/null
++++ b/src/fast/lawn_shell_host/lawn-status-host-v1.xml
+@@ -0,0 +1,57 @@
++<?xml version="1.0" encoding="UTF-8"?>
++<protocol name="lawn_status_host_v1">
++  <copyright>SPDX-License-Identifier: BSD-3-Clause</copyright>
++  <interface name="lawn_status_host_manager_v1" version="1">
++    <description summary="trusted compositor-owned status item slot host">
++      Visible only to the supervised Panel connection. Not an application
++      producer API; cutefish_status_item_manager_v1 remains unchanged.
++      The compositor owns item surfaces, pointer/touch routing and popups.
++    </description>
++    <request name="destroy" type="destructor"/>
++    <request name="get_host">
++      <description summary="associate an exact mapped top-layer surface">
++        A single host may exist. The object must belong to the requesting
++        connection and be currently mapped. Denial yields a revoked host.
++        A successful host configures producers using the current layer extent
++        and sends an initial snapshot, including unplaced items, before an area
++        is negotiated. No item is placed until set_area succeeds.
++      </description>
++      <arg name="id" type="new_id" interface="lawn_status_host_v1"/>
++      <arg name="layer" type="object" interface="zwlr_layer_surface_v1"/>
++    </request>
++  </interface>
++  <interface name="lawn_status_host_v1" version="1">
++    <description summary="single status bar slot area">
++      The panel negotiates one local area. The compositor packs leaves
++      within it in producer order. Non-leaf status subtrees are not placed
++      in v1. IDs are opaque and not reused during this host lifetime.
++      Snapshots contain all registered live items but never surface handles.
++      A revoked host is inert; create another after reauthorization.
++    </description>
++    <request name="destroy" type="destructor"/>
++    <request name="set_area">
++      <description summary="negotiate an area within the current layer buffer">
++        Invalid bounds or retired association revoke the host. A successful
++        update generates a full snapshot if observable state changed. The
++        panel should draw highlight plates only for placed items.
++      </description>
++      <arg name="x" type="int"/><arg name="y" type="int"/>
++      <arg name="width" type="int"/><arg name="height" type="int"/>
++    </request>
++    <event name="begin"><arg name="revision" type="uint"/></event>
++    <event name="item">
++      <description summary="one item in the current replacement snapshot">
++        Geometry is in layer-local logical coordinates and zero for an
++        unplaced item. Desired width may differ from allocated width.
++      </description>
++      <arg name="id" type="uint"/><arg name="desired_width" type="int"/>
++      <arg name="x" type="int"/><arg name="y" type="int"/>
++      <arg name="width" type="int"/><arg name="height" type="int"/>
++      <arg name="highlighted" type="uint"/>
++    </event>
++    <event name="done"><arg name="revision" type="uint"/></event>
++    <event name="revoked">
++      <description summary="discard all metadata and stop using this host"/>
++    </event>
++  </interface>
++</protocol>
+--- /dev/null
++++ b/src/fast/lawn_shell_host/lawn-toplevel-task-v1.xml
+@@ -0,0 +1,230 @@
++<?xml version="1.0" encoding="UTF-8"?>
++<protocol name="lawn_toplevel_task_v1">
++  <copyright>
++    Copyright 2026 Lawn contributors
++
++    SPDX-License-Identifier: BSD-3-Clause
++  </copyright>
++  <description summary="restricted desktop task state and actions"/>
++  <interface name="lawn_toplevel_task_manager_v1" version="3">
++    <description summary="session-owned dock task interface">
++      This optional interface is restricted to the compositor-supervised
++      Dock's own connection. It neither grants access to screen capture nor
++      creates another toplevel identity. Bind ext_foreign_toplevel_list_v1 to
++      receive the actual toplevel handles and create one task per needed handle.
++
++      When available is zero, no task action is accepted and all prior
++      handles are retired. Once available is one again the client can bind a
++      new ext_foreign_toplevel_list_v1 and create tasks for its fresh handles.
++      Application IDs, titles and layer namespaces never confer authority.
++    </description>
++    <enum name="error">
++      <entry name="unauthorized" value="0" summary="connection has no task authority"/>
++    </enum>
++    <request name="destroy" type="destructor"/>
++    <request name="get_task">
++      <description summary="extend an existing handle">
++        The handle must be live, listable, on this same connection and refer
++        to a controllable normal toplevel. An ineligible or stale handle
++        results in a closed task; no information is disclosed.
++        Destroy tasks before destroying their corresponding foreign handles.
++      </description>
++      <arg name="id" type="new_id" interface="lawn_toplevel_task_v1"/>
++      <arg name="toplevel" type="object" interface="ext_foreign_toplevel_handle_v1"/>
++    </request>
++    <event name="available">
++      <description summary="whether the current secure session admits tasks">
++        The compositor reports zero before/while locked or sleeping, and one
++        when the authorized session is active. This is not a capture grant.
++      </description>
++      <arg name="available" type="uint"/>
++    </event>
++    <request name="set_edge_policy" since="2">
++      <description summary="delegate this mapped dock layer's edge to the compositor">
++        Applies only to the supervised client's own mapped top layer-shell
++        surface, on its compositor-assigned output, with bottom/left/right
++        anchors and no keyboard grab. Mode 0 is always show; 1 is auto-hide;
++        2 yields to maximized windows. All modes yield to fullscreen. The WM
++        owns pointer tracking, reveal, timing, presentation and work-area
++        reservation. No pointer, screen contents or window geometry is sent.
++        Thickness is the unmagnified dock's logical reservation, 1..4096.
++        Reach is the logical rest-window extent used for magnification
++        (1..4096), or zero to use the complete surface. Hold is one only
++        while a menu or drag is active; it cannot override
++        session or fullscreen pointer constraints. A layer using this request
++        should commit a regular exclusive_zone of zero. The capability ends
++        on manager destruction, unmap or authorization loss. Older servers
++        never receive this request.
++      </description>
++      <arg name="surface" type="object" interface="wl_surface"/>
++      <arg name="mode" type="uint"/>
++      <arg name="rest_thickness" type="uint"/>
++      <arg name="edge_reach" type="uint"/>
++      <arg name="hold_open" type="uint"/>
++    </request>
++    <enum name="roster_status" since="3">
++      <entry name="complete" value="0" summary="complete observation, including a possible empty list"/>
++      <entry name="incomplete" value="1" summary="current inventory or its task extensions are not fully observable"/>
++      <entry name="retired" value="2" summary="list not active for this manager or tasks unavailable"/>
++    </enum>
++    <request name="snapshot_roster" since="3">
++      <description summary="observe one existing list and its current task extensions">
++        A one-shot read-only request after receiving the foreign inventory
++        and extending its current eligible handles. No handles or tasks are
++        created by this request. The list must be live, active and belong to
++        this manager's compositor owner on this connection.
++
++        A complete response consists of begin, exactly count rows and done,
++        in that order, for this cookie. It observes the same current eligible
++        set and its current per-handle state at one compositor read boundary.
++        Each row names the handle announced by this exact list and one live
++        current task extending it. A missing, ambiguous or not-current task,
++        incomplete inventory or unrepresentable wire row yields incomplete,
++        never a partial complete response. An inactive, foreign-owner or
++        unavailable list yields retired. Both failures send only done with
++        revision zero, no begin or rows. An empty complete list has count zero
++        and a nonzero revision.
++
++        The nonzero revision (hi then lo, unsigned 64-bit) increases for
++        successful observations within this manager's compositor owner.
++        It is an observation receipt, not a global change counter, action
++        serial, installed-app proof or authority. A client must refresh using
++        its ordinary list, handle and per-task notifications and discard a
++        prior observation when relevant state or membership changes. A live
++        extension and a complete observation confer no new action permission.
++        This request does not subscribe to a roster stream.
++      </description>
++      <arg name="list" type="object" interface="ext_foreign_toplevel_list_v1"/>
++      <arg name="cookie" type="uint"/>
++    </request>
++    <event name="roster_begin" since="3">
++      <arg name="cookie" type="uint"/>
++      <arg name="revision_hi" type="uint"/>
++      <arg name="revision_lo" type="uint"/>
++      <arg name="count" type="uint"/>
++    </event>
++    <event name="roster_row" since="3">
++      <description summary="one current row from the requested list">
++        Identifier, title and app_id have the existing foreign-handle
++        semantics. Flags, desk and output have the existing task-state
++        semantics. Installed_app_id is empty when verified installed
++        association is unknown; do not infer it from the declared app ID or
++        title. No field grants permission to act. A row must fit in 4096
++        encoded bytes including its message header and padded strings; no
++        field is truncated. This deliberate row bound accommodates clients
++        with a fixed 4 KiB receive buffer; it is not Wayland's general message
++        limit. The compositor checks all rows before begin.
++      </description>
++      <arg name="cookie" type="uint"/>
++      <arg name="toplevel" type="object" interface="ext_foreign_toplevel_handle_v1"/>
++      <arg name="task" type="object" interface="lawn_toplevel_task_v1"/>
++      <arg name="identifier" type="string"/>
++      <arg name="title" type="string"/>
++      <arg name="app_id" type="string"/>
++      <arg name="flags" type="uint" enum="lawn_toplevel_task_v1.state"/>
++      <arg name="desk" type="uint"/>
++      <arg name="output" type="string"/>
++      <arg name="installed_app_id" type="string"/>
++    </event>
++    <event name="roster_done" since="3">
++      <arg name="cookie" type="uint"/>
++      <arg name="revision_hi" type="uint"/>
++      <arg name="revision_lo" type="uint"/>
++      <arg name="status" type="uint" enum="roster_status"/>
++    </event>
++  </interface>
++  <!-- get_task's child inherits the manager version. No task requests
++       or events change in version 3. -->
++  <interface name="lawn_toplevel_task_v1" version="3">
++    <description summary="state and restricted actions for one existing toplevel">
++      Every action must present the serial of a recent, unused actual input
++      press delivered to the Dock's own mapped layer surface. Compositor
++      focus, modality, workspace and visibility policy still determine the
++      outcome. Close requests only request graceful client closure, never kill
++      an application. The serial is consumed once; a request cookie has no
++      authority. Stale, closed and revoked task objects are inert.
++    </description>
++    <enum name="state" bitfield="true">
++      <entry name="active" value="1"/>
++      <entry name="minimized" value="2"/>
++      <entry name="hidden" value="4"/>
++      <entry name="other_workspace" value="8"/>
++      <entry name="all_workspaces" value="16"/>
++      <entry name="maximized" value="32"/>
++      <entry name="fullscreen" value="64"/>
++      <entry name="closeable" value="128"/>
++    </enum>
++    <enum name="action_result">
++      <entry name="accepted" value="0" summary="WM accepted a request, not a promise of client closure"/>
++      <entry name="denied" value="1" summary="session, interaction or WM policy denied the request"/>
++    </enum>
++    <request name="destroy" type="destructor"/>
++    <request name="activate">
++      <arg name="serial" type="uint"/>
++      <arg name="cookie" type="uint"/>
++    </request>
++    <request name="minimize">
++      <arg name="serial" type="uint"/>
++      <arg name="cookie" type="uint"/>
++    </request>
++    <request name="restore">
++      <arg name="serial" type="uint"/>
++      <arg name="cookie" type="uint"/>
++    </request>
++    <request name="close">
++      <arg name="serial" type="uint"/>
++      <arg name="cookie" type="uint"/>
++    </request>
++    <event name="state">
++      <description summary="batched live task metadata">
++        Desk is the compositor's session-local desk ID (zero for no assigned
++        desk); output is the logical Wayland output name or empty when unknown.
++        Clients must not infer authority from either value.
++      </description>
++      <arg name="flags" type="uint" enum="state"/>
++      <arg name="desk" type="uint"/>
++      <arg name="output" type="string"/>
++    </event>
++    <event name="done"/>
++    <event name="result">
++      <arg name="cookie" type="uint"/>
++      <arg name="result" type="uint" enum="action_result"/>
++    </event>
++    <event name="closed">
++      <description summary="the task is no longer available">
++        No state or actions are valid after this event. Only destroy is valid.
++      </description>
++    </event>
++    <request name="close_group" since="2">
++      <description summary="request graceful closure of exactly the displayed group">
++        Members is an array of two to 64 little-endian uint32 task object IDs on
++        this same connection, including this object. The compositor rejects stale,
++        incomplete, mixed-owner, duplicate, protected or non-closeable groups.
++        A single actual press is used exactly once for the whole transaction.
++      </description>
++      <arg name="serial" type="uint"/><arg name="cookie" type="uint"/><arg name="members" type="array"/>
++    </request>
++    <request name="activate_menu" since="2">
++      <arg name="serial" type="uint"/><arg name="cookie" type="uint"/>
++      <arg name="revision" type="uint"/><arg name="item" type="int"/>
++    </request>
++    <request name="prepare_menu" since="2">
++      <description summary="prepare this task's owned application menu once per physical press"/>
++      <arg name="serial" type="uint"/><arg name="cookie" type="uint"/>
++    </request>
++    <event name="application" since="2">
++      <description summary="atomic metadata for this exact task">
++        Owner is an opaque nonzero connection identity (not a PID or authority).
++        Badge is zero when hidden and saturates at 100 for 99+. Rows is an
++        at-most 3000-byte sequence of at most 32 records: little-endian int32
++        id and parent (root is zero), uint8 flags (enabled 1, checked 2,
++        separator 4, submenu 8), little-endian uint16 UTF-8 label length, and
++        label bytes. Text is plain, never executable. Revision is scoped to
++        this task and must be echoed for activation. Discard on task closure.
++      </description>
++      <arg name="owner_hi" type="uint"/><arg name="owner_lo" type="uint"/>
++      <arg name="badge" type="uint"/><arg name="revision" type="uint"/>
++      <arg name="has_menu" type="uint"/><arg name="rows" type="array"/>
++    </event>
++  </interface>
++</protocol>
+--- /dev/null
++++ b/src/fast/lawn_shell_host/mod.rs
+@@ -0,0 +1,219 @@
++//! Read-only scoped manager lifecycle from the existing rendering queue.
++//! Neither the inherited-route observation nor receipt of a manager is an
++//! authentication or role grant. No role or child request is sent here.
++
++mod wire;
++
++use crate::linux::{DisplayConnection, WaylandClientStatePtr};
++use futures::channel::oneshot;
++use gpui::{
++    LawnShellHostObservation, LawnShellHostStatus, WaylandConnectionObservation,
++    WaylandConnectionRoute, WaylandLifetimeOwner,
++};
++use std::{cell::RefCell, rc::Rc};
++use wayland_client::{
++    Connection, Dispatch, Proxy, QueueHandle, globals::GlobalList, protocol::wl_registry,
++};
++use wire::lawn_shell_role_manager_v1::{Event, LawnShellRoleManagerV1};
++
++#[derive(Clone)]
++pub(crate) struct Observer(Rc<RefCell<State>>);
++
++struct State {
++    revision: WaylandLifetimeOwner,
++    status: LawnShellHostStatus,
++    manager: Option<(u32, LawnShellRoleManagerV1)>,
++}
++
++impl Observer {
++    pub(crate) fn new(
++        globals: &GlobalList,
++        qh: &QueueHandle<WaylandClientStatePtr>,
++        host: &WaylandConnectionObservation,
++    ) -> Option<Self> {
++        // Do not bind a manager on an ordinary named renderer, even if the
++        // compositor advertises one. Route identity is not host admission.
++        if host.route() != Some(WaylandConnectionRoute::InheritedSocket) {
++            return None;
++        }
++        let mut state = State {
++            revision: Default::default(),
++            status: LawnShellHostStatus::Awaiting,
++            manager: None,
++        };
++        globals.contents().with_list(|list| {
++            let mut candidates = list
++                .iter()
++                .filter(|global| global.interface == LawnShellRoleManagerV1::interface().name);
++            if let Some(global) = candidates.next() {
++                if candidates.next().is_some() {
++                    // No second candidate is selected, even at startup.
++                    drop(state.retire());
++                } else {
++                    drop(state.add(globals.registry(), qh, global.name, global.version));
++                }
++            }
++        });
++        Some(Self(Rc::new(RefCell::new(state))))
++    }
++
++    fn snapshot(&self, host: &WaylandConnectionObservation) -> Option<LawnShellHostObservation> {
++        if !host.is_current() {
++            return None;
++        }
++        let mut state = self.0.borrow_mut();
++        let notify = if state
++            .manager
++            .as_ref()
++            .is_some_and(|(_, manager)| !manager.is_alive())
++        {
++            state.retire()
++        } else {
++            None
++        };
++        // A retained observation must also withdraw if the locally known
++        // native proxy dies before its retirement event is dispatched.
++        let manager = state
++            .manager
++            .as_ref()
++            .map(|(_, manager)| manager.downgrade());
++        let observed = state.revision.lawn_shell_host(host, state.status, move || {
++            manager
++                .as_ref()
++                .is_none_or(|manager| manager.upgrade().is_ok())
++        });
++        drop(state);
++        drop(notify);
++        Some(observed)
++    }
++}
++
++impl State {
++    fn transition(&mut self, status: LawnShellHostStatus) -> Option<oneshot::Sender<()>> {
++        if self.status == LawnShellHostStatus::Retired || self.status == status {
++            // Repeated actual observations never mint another scope.
++            return None;
++        }
++        self.status = status;
++        std::mem::take(&mut self.revision).retire()
++    }
++
++    fn retire(&mut self) -> Option<oneshot::Sender<()>> {
++        let notify = self.transition(LawnShellHostStatus::Retired);
++        if let Some((_, manager)) = self.manager.take() {
++            manager.destroy();
++        }
++        notify
++    }
++
++    fn add(
++        &mut self,
++        registry: &wl_registry::WlRegistry,
++        qh: &QueueHandle<WaylandClientStatePtr>,
++        name: u32,
++        version: u32,
++    ) -> Option<oneshot::Sender<()>> {
++        if self.status == LawnShellHostStatus::Retired {
++            return None;
++        }
++        if let Some((bound_name, _)) = &self.manager {
++            // An already processed global can be observed again, but a
++            // distinct manager name makes this connection's scope terminal.
++            return if *bound_name == name && version >= 1 {
++                None
++            } else {
++                self.retire()
++            };
++        }
++        if version < 1 {
++            return self.retire();
++        }
++        self.manager = Some((name, registry.bind(name, 1, qh, name)));
++        // A bind is only Awaiting, never positive evidence.
++        None
++    }
++}
++
++pub(crate) fn registry_event(
++    this: &WaylandClientStatePtr,
++    registry: &wl_registry::WlRegistry,
++    event: &wl_registry::Event,
++    qh: &QueueHandle<WaylandClientStatePtr>,
++) -> bool {
++    let relevant_add = matches!(event, wl_registry::Event::Global { interface, .. }
++        if interface == LawnShellRoleManagerV1::interface().name);
++    if !relevant_add && !matches!(event, wl_registry::Event::GlobalRemove { .. }) {
++        return false;
++    }
++    let Some(client) = this.try_get_client() else {
++        return false;
++    };
++    let Some(observer) = client.borrow().fast_shell_host.clone() else {
++        return false;
++    };
++    let mut state = observer.0.borrow_mut();
++    let notify = match event {
++        wl_registry::Event::Global { name, version, .. } => {
++            state.add(registry, qh, *name, *version)
++        }
++        wl_registry::Event::GlobalRemove { name }
++            if state
++                .manager
++                .as_ref()
++                .is_some_and(|(bound, _)| bound == name) =>
++        {
++            state.retire()
++        }
++        _ => return false,
++    };
++    drop(state);
++    drop(notify);
++    true
++}
++
++impl Dispatch<LawnShellRoleManagerV1, u32> for WaylandClientStatePtr {
++    fn event(
++        this: &mut Self,
++        proxy: &LawnShellRoleManagerV1,
++        event: Event,
++        name: &u32,
++        _: &Connection,
++        _: &QueueHandle<Self>,
++    ) {
++        let Some(client) = this.try_get_client() else {
++            return;
++        };
++        let Some(observer) = client.borrow().fast_shell_host.clone() else {
++            return;
++        };
++        let mut state = observer.0.borrow_mut();
++        if !state
++            .manager
++            .as_ref()
++            .is_some_and(|(bound, manager)| bound == name && manager == proxy)
++        {
++            return;
++        }
++        let notify = match event {
++            Event::HostCurrent => state.transition(LawnShellHostStatus::Current),
++            Event::HostInactive => state.transition(LawnShellHostStatus::Inactive),
++            Event::Retired => state.retire(),
++        };
++        // Never run observer wakeups under the native state borrow.
++        drop(state);
++        drop(notify);
++    }
++}
++
++pub(crate) fn snapshot(connection: &DisplayConnection) -> Option<LawnShellHostObservation> {
++    let DisplayConnection::Wayland(connection) = connection else {
++        return None;
++    };
++    connection.3.as_ref()?.snapshot(&connection.1)
++}
++
++/// Retire an actual manager alongside the existing native connection
++/// lifetime. Wake the reader only after the caller releases native borrows.
++pub(crate) fn retire(observer: Option<&Observer>) -> Option<oneshot::Sender<()>> {
++    observer?.0.borrow_mut().retire()
++}
+--- /dev/null
++++ b/src/fast/lawn_shell_host/wire.rs
+@@ -0,0 +1,128 @@
++//! Complete typed client schema from os-medusa/lawn-compositor 4c625c5,
++//! protocols/*.xml. Copyright and licence notices remain in the copied XML.
++//! Only the manager observation is bound here; no child constructor is used.
++#![allow(
++    dead_code,
++    unused_imports,
++    non_camel_case_types,
++    non_upper_case_globals,
++    non_snake_case,
++    unused_unsafe,
++    unused_variables,
++    missing_docs,
++    clippy::all
++)]
++
++mod global_menu {
++    use wayland_client;
++    pub mod __interfaces {
++        wayland_scanner::generate_interfaces!(
++            "src/fast/lawn_shell_host/cutefish-global-menu-v1.xml"
++        );
++    }
++    use self::__interfaces::CUTEFISH_GLOBAL_MENU_V1_INTERFACE;
++    wayland_scanner::generate_client_code!("src/fast/lawn_shell_host/cutefish-global-menu-v1.xml");
++}
++
++mod panel_appearance {
++    use wayland_client;
++    pub mod __interfaces {
++        wayland_scanner::generate_interfaces!(
++            "src/fast/lawn_shell_host/cutefish-panel-appearance-v1.xml"
++        );
++    }
++    use self::__interfaces::CUTEFISH_PANEL_APPEARANCE_V1_INTERFACE;
++    wayland_scanner::generate_client_code!(
++        "src/fast/lawn_shell_host/cutefish-panel-appearance-v1.xml"
++    );
++}
++
++mod status_host {
++    use wayland_client;
++    use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1;
++    pub mod __interfaces {
++        use wayland_protocols_wlr::layer_shell::v1::client::__interfaces::{
++            ZWLR_LAYER_SURFACE_V1_INTERFACE, zwlr_layer_surface_v1_interface,
++        };
++        wayland_scanner::generate_interfaces!("src/fast/lawn_shell_host/lawn-status-host-v1.xml");
++    }
++    use self::__interfaces::{
++        LAWN_STATUS_HOST_MANAGER_V1_INTERFACE, LAWN_STATUS_HOST_V1_INTERFACE,
++    };
++    wayland_scanner::generate_client_code!("src/fast/lawn_shell_host/lawn-status-host-v1.xml");
++}
++
++mod dock_preview {
++    use wayland_client::{self, protocol::wl_surface};
++    use wayland_protocols::ext::foreign_toplevel_list::v1::client::ext_foreign_toplevel_handle_v1;
++    pub mod __interfaces {
++        use wayland_client::protocol::__interfaces::{WL_SURFACE_INTERFACE, wl_surface_interface};
++        use wayland_protocols::ext::foreign_toplevel_list::v1::client::__interfaces::{
++            EXT_FOREIGN_TOPLEVEL_HANDLE_V1_INTERFACE, ext_foreign_toplevel_handle_v1_interface,
++        };
++        wayland_scanner::generate_interfaces!("src/fast/lawn_shell_host/lawn-dock-preview-v1.xml");
++    }
++    use self::__interfaces::{
++        LAWN_DOCK_PREVIEW_MANAGER_V1_INTERFACE, LAWN_DOCK_PREVIEW_V1_INTERFACE,
++    };
++    wayland_scanner::generate_client_code!("src/fast/lawn_shell_host/lawn-dock-preview-v1.xml");
++}
++
++mod task {
++    use wayland_client::{self, protocol::wl_surface};
++    use wayland_protocols::ext::foreign_toplevel_list::v1::client::{
++        ext_foreign_toplevel_handle_v1, ext_foreign_toplevel_list_v1,
++    };
++    pub mod __interfaces {
++        use wayland_client::protocol::__interfaces::{WL_SURFACE_INTERFACE, wl_surface_interface};
++        use wayland_protocols::ext::foreign_toplevel_list::v1::client::__interfaces::{
++            EXT_FOREIGN_TOPLEVEL_HANDLE_V1_INTERFACE, EXT_FOREIGN_TOPLEVEL_LIST_V1_INTERFACE,
++            ext_foreign_toplevel_handle_v1_interface, ext_foreign_toplevel_list_v1_interface,
++        };
++        wayland_scanner::generate_interfaces!("src/fast/lawn_shell_host/lawn-toplevel-task-v1.xml");
++    }
++    use self::__interfaces::{
++        LAWN_TOPLEVEL_TASK_MANAGER_V1_INTERFACE, LAWN_TOPLEVEL_TASK_V1_INTERFACE,
++    };
++    wayland_scanner::generate_client_code!("src/fast/lawn_shell_host/lawn-toplevel-task-v1.xml");
++}
++
++use dock_preview::lawn_dock_preview_manager_v1;
++use global_menu::cutefish_global_menu_v1;
++use panel_appearance::cutefish_panel_appearance_v1;
++use status_host::lawn_status_host_v1;
++use task::lawn_toplevel_task_manager_v1;
++use wayland_client::{
++    self,
++    protocol::{wl_output, wl_surface},
++};
++use wayland_protocols::ext::foreign_toplevel_list::v1::client::ext_foreign_toplevel_list_v1;
++pub mod __interfaces {
++    use super::{
++        dock_preview::__interfaces::{
++            LAWN_DOCK_PREVIEW_MANAGER_V1_INTERFACE, lawn_dock_preview_manager_v1_interface,
++        },
++        global_menu::__interfaces::{
++            CUTEFISH_GLOBAL_MENU_V1_INTERFACE, cutefish_global_menu_v1_interface,
++        },
++        panel_appearance::__interfaces::{
++            CUTEFISH_PANEL_APPEARANCE_V1_INTERFACE, cutefish_panel_appearance_v1_interface,
++        },
++        status_host::__interfaces::{LAWN_STATUS_HOST_V1_INTERFACE, lawn_status_host_v1_interface},
++        task::__interfaces::{
++            LAWN_TOPLEVEL_TASK_MANAGER_V1_INTERFACE, lawn_toplevel_task_manager_v1_interface,
++        },
++    };
++    use wayland_client::protocol::__interfaces::{
++        WL_OUTPUT_INTERFACE, WL_SURFACE_INTERFACE, wl_output_interface, wl_surface_interface,
++    };
++    use wayland_protocols::ext::foreign_toplevel_list::v1::client::__interfaces::{
++        EXT_FOREIGN_TOPLEVEL_LIST_V1_INTERFACE, ext_foreign_toplevel_list_v1_interface,
++    };
++    wayland_scanner::generate_interfaces!("src/fast/lawn_shell_host/lawn-shell-role-v1.xml");
++}
++use self::__interfaces::{
++    LAWN_DOCK_ROLE_V1_INTERFACE, LAWN_PANEL_ROLE_V1_INTERFACE,
++    LAWN_SHELL_DOCK_TASK_FACTORY_V1_INTERFACE, LAWN_SHELL_ROLE_MANAGER_V1_INTERFACE,
++};
++wayland_scanner::generate_client_code!("src/fast/lawn_shell_host/lawn-shell-role-v1.xml");
+--- a/src/fast/mod.rs
++++ b/src/fast/mod.rs
+@@ -13,6 +13,8 @@
+ pub(crate) mod popup_host;
+ #[cfg(feature = "wayland")]
+ pub(crate) mod lawn_display_instance;
++#[cfg(feature = "wayland")]
++pub(crate) mod lawn_shell_host;
+ #[cfg(feature = "wayland")]
+ pub(crate) mod wayland_connection;
+ #[cfg(feature = "wayland")]
+--- a/src/fast/wayland_outputs/mod.rs
++++ b/src/fast/wayland_outputs/mod.rs
+@@ -180,7 +180,12 @@
+     state.fast_outputs.inventory.change(&output.id(), change)
+ }
+ 
+-type RetiredConnection = (Inventory<ObjectId>, Slot, Option<oneshot::Sender<()>>);
++type RetiredConnection = (
++    Inventory<ObjectId>,
++    Slot,
++    Option<oneshot::Sender<()>>,
++    Option<oneshot::Sender<()>>,
++);
+ 
+ fn take_retired(connection: &WaylandConnection) -> Option<RetiredConnection> {
+     // A native observer may still hold an upgraded Rc. Stop serving new
+@@ -190,10 +195,12 @@
+         return None;
+     }
+     let notify = state.fast_host_lifetime.retire();
++    let shell_notify = crate::fast::lawn_shell_host::retire(state.fast_shell_host.as_ref());
+     Some((
+         std::mem::replace(&mut state.fast_outputs.inventory, Inventory::new()),
+         std::mem::take(&mut state.fast_outputs.slot),
+         notify,
++        shell_notify,
+     ))
+ }
+ 
+--- a/src/linux/platform.rs
++++ b/src/linux/platform.rs
+@@ -767,6 +767,10 @@
+     #[cfg(feature = "wayland")]
+     fn lawn_display_instance_observation(&self) -> Option<gpui::LawnDisplayInstanceObservation> {
+         crate::fast::lawn_display_instance::snapshot(&self.connection.borrow())
++    }
++    #[cfg(feature = "wayland")]
++    fn lawn_shell_host_observation(&self) -> Option<gpui::LawnShellHostObservation> {
++        crate::fast::lawn_shell_host::snapshot(&self.connection.borrow())
+     }
+ 
+     fn primary_display(&self) -> Option<Rc<dyn PlatformDisplay>> {
+--- a/src/linux/wayland/client.rs
++++ b/src/linux/wayland/client.rs
+@@ -368,6 +368,7 @@
+     serial_tracker: SerialTracker,
+     pub(crate) globals: Globals,
+     pub(crate) fast_display_instance: crate::fast::lawn_display_instance::Observer,
++    pub(crate) fast_shell_host: Option<crate::fast::lawn_shell_host::Observer>,
+     pub(crate) fast_outputs: crate::fast::wayland_outputs::Outputs,
+     pub(super) gpu_context: GpuContext,
+     pub(super) compositor_gpu: Option<CompositorGpuHint>,
+@@ -898,6 +899,7 @@
+     pub(crate) Rc<RefCell<WaylandClientState>>,
+     pub(crate) crate::fast::wayland_lifecycle::ConnectionObservation,
+     pub(crate) crate::fast::lawn_display_instance::Observer,
++    pub(crate) Option<crate::fast::lawn_shell_host::Observer>,
+ );
+ 
+ impl Drop for WaylandConnection {
+@@ -1064,6 +1066,7 @@
+         let (fast_host_lifetime, fast_host) =
+             crate::fast::wayland_lifecycle::host(&conn, Some(fast_route));
+         let fast_display_instance = crate::fast::lawn_display_instance::Observer::new(&globals, &qh);
++        let fast_shell_host = crate::fast::lawn_shell_host::Observer::new(&globals, &qh, &fast_host);
+         let globals = Globals::new(
+             globals,
+             Clone::clone(&fast_host),
+@@ -1090,6 +1093,7 @@
+             fast_host_lifetime,
+             serial_tracker: SerialTracker::new(),
+             fast_display_instance: Clone::clone(&fast_display_instance),
++            fast_shell_host: Clone::clone(&fast_shell_host),
+             fast_outputs: crate::fast::wayland_outputs::Outputs::new(
+                 &conn,
+                 &output_globals,
+@@ -1179,7 +1183,7 @@
+         }));
+ 
+         // From here on, `Drop` removes whatever was registered if a later step fails.
+-        let client = Self(state, fast_host, fast_display_instance);
++        let client = Self(state, fast_host, fast_display_instance, fast_shell_host);
+         let pointer = WaylandClientStatePtr(Rc::downgrade(&client.0));
+ 
+         client.register_source(
+@@ -1578,6 +1582,9 @@
+         if crate::fast::lawn_display_instance::registry_event(this, registry, &event, qh) {
+             return;
+         }
++        if crate::fast::lawn_shell_host::registry_event(this, registry, &event, qh) {
++            return;
++        }
+         let client = this.get_client();
+         let fast_retired;
+         let mut state = client.borrow_mut();

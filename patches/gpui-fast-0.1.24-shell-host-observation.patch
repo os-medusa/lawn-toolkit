@@ -1,0 +1,140 @@
+--- /dev/null
++++ b/src/fast/lawn_shell_host.rs
+@@ -0,0 +1,105 @@
++//! Observed lifetime of the scoped Shell manager on the existing renderer.
++//! These observations are neither connection credentials nor role grants.
++use super::wayland_lifecycle::{Lifetime, WaylandConnectionObservation, WaylandLifetimeOwner};
++use crate::App;
++use futures::future::select;
++use std::{fmt, future::Future, sync::Arc};
++
++/// The server-reported host state (or absence of a current report).
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum LawnShellHostStatus {
++    /// The manager is absent or has not yet reported its state.
++    Awaiting,
++    /// The observed manager reports its host is inactive.
++    Inactive,
++    /// The observed manager reports its host is current. No component role
++    /// or readiness follows from this event alone.
++    Current,
++    /// This manager observation is terminal on its original connection.
++    Retired,
++}
++
++/// One host observation revision on the actual rendering connection.
++/// It cannot keep that connection or its manager alive or grant operations.
++#[derive(Clone)]
++pub struct LawnShellHostObservation {
++    revision: Lifetime,
++    connection: WaylandConnectionObservation,
++    status: LawnShellHostStatus,
++    healthy: Arc<dyn Fn() -> bool + Send + Sync>,
++}
++
++impl LawnShellHostObservation {
++    /// Existing renderer connection, including after its retirement.
++    pub fn connection(&self) -> &WaylandConnectionObservation {
++        &self.connection
++    }
++
++    /// Whether this observation is still the current revision, not whether
++    /// the server reports a current host. Check `status()` separately.
++    pub fn is_current(&self) -> bool {
++        self.revision.is_current() && self.connection.is_current() && (self.healthy)()
++    }
++
++    /// Stale or disconnected observations have no current status.
++    pub fn status(&self) -> Option<LawnShellHostStatus> {
++        self.is_current().then_some(self.status)
++    }
++
++    /// Wait for the actual local revision or renderer to retire. Inactive to
++    /// current is a distinct revision, never revival of a prior observation.
++    pub fn invalidated(&self) -> impl Future<Output = ()> + use<> {
++        let this = self.clone();
++        async move {
++            if !this.is_current() {
++                return;
++            }
++            let revision = this.revision.invalidated();
++            let connection = this.connection.retired();
++            futures::pin_mut!(revision, connection);
++            let _ = select(revision, connection).await;
++        }
++    }
++}
++
++impl PartialEq for LawnShellHostObservation {
++    fn eq(&self, other: &Self) -> bool {
++        self.revision == other.revision && self.connection == other.connection
++    }
++}
++impl Eq for LawnShellHostObservation {}
++
++impl fmt::Debug for LawnShellHostObservation {
++    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
++        f.debug_struct("LawnShellHostObservation")
++            .field("status", &self.status())
++            .finish_non_exhaustive()
++    }
++}
++
++impl WaylandLifetimeOwner {
++    /// Native platform seam for its already observed manager state.
++    #[doc(hidden)]
++    pub fn lawn_shell_host(
++        &self,
++        connection: &WaylandConnectionObservation,
++        status: LawnShellHostStatus,
++        healthy: impl Fn() -> bool + Send + Sync + 'static,
++    ) -> LawnShellHostObservation {
++        LawnShellHostObservation {
++            revision: self.lifetime(),
++            connection: connection.clone(),
++            status,
++            healthy: Arc::new(healthy),
++        }
++    }
++}
++
++impl App {
++    /// Read the scoped manager observation from this rendering connection.
++    /// Named connections and unsupported backends return None. No connection
++    /// selection, host authentication, role preparation or readiness occurs.
++    pub fn lawn_shell_host_observation(&self) -> Option<LawnShellHostObservation> {
++        self.platform.lawn_shell_host_observation()
++    }
++}
+--- a/src/fast/mod.rs
++++ b/src/fast/mod.rs
+@@ -32,6 +32,7 @@
+ pub(crate) mod interactive_text;
+ pub(crate) mod interactivity;
+ pub(crate) mod lawn_display_instance;
++pub(crate) mod lawn_shell_host;
+ pub(crate) mod layer_surface_configure;
+ pub(crate) mod layers;
+ pub(crate) mod layout;
+--- a/src/gpui.rs
++++ b/src/gpui.rs
+@@ -157,6 +157,7 @@
+ pub use platform::*;
+ 
+ pub use fast::lawn_display_instance::LawnDisplayInstanceObservation;
++pub use fast::lawn_shell_host::{LawnShellHostObservation, LawnShellHostStatus};
+ 
+ #[doc(hidden)]
+ pub use fast::layer_surface_configure::LayerSurfaceConfigureOwner;
+--- a/src/platform.rs
++++ b/src/platform.rs
+@@ -391,6 +391,9 @@
+     fn lawn_display_instance_observation(&self) -> Option<crate::fast::lawn_display_instance::LawnDisplayInstanceObservation> {
+         None
+     }
++    fn lawn_shell_host_observation(&self) -> Option<crate::fast::lawn_shell_host::LawnShellHostObservation> {
++        None
++    }
+     fn displays(&self) -> Vec<Rc<dyn PlatformDisplay>>;
+     fn primary_display(&self) -> Option<Rc<dyn PlatformDisplay>>;
+     fn wayland_connection_observation(

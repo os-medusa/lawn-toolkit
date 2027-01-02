@@ -21,6 +21,13 @@ import urllib.request
 # Separate local native window-constructor cleanup delta: reviewed GPUI
 # tree 2234331b70098022f52f41452714faaad2010b24 on the above route tree.
 # This is ownership/teardown only, not a new upstream release or role path.
+# Separate local scoped-host observation delta: reviewed GPUI tree
+# 647f1de2308a2b026649bb7e1d63799f6239b4ac on the constructor-cleanup tree.
+# Canonical XML copied verbatim from os-medusa/lawn-compositor commit
+# 4c625c5c03a845424af54becbb8591887ed0496e, protocols/*.xml. The Wayland-only
+# normalized manifest uses the existing bitflags 2 dependency for generated
+# child schema types; none of those child requests is sent by the runtime.
+# No new route, role preparation, child binding or authority is activated.
 # Standalone real-Wayland CI examples are not distributed in the registry overlay.
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = "0.1.24"
@@ -38,6 +45,11 @@ ROUTE_OBSERVATION_CHECKSUMS = {
 }
 # Applied to the Linux crate after its existing presentation and route patches.
 WINDOW_INIT_CHECKSUM = "b6091dc0995c9c2ac6897439fb10f4c28262a378edea386302e652f0e19dd127"
+# Applied after each exact previous overlay delta.
+SHELL_HOST_OBSERVATION_CHECKSUMS = {
+    "gpui-fast": "fb586ffa9cc255d7e1ed4fd8e3ee468cf00bcf6f607a17bd769d70f16d491f42",
+    "gpui-fast-linux": "56a50c230eeef0834e6e015557926f2fffe8adc3e547c6f8f18facb1cf0be7ff",
+}
 
 
 def prepare(destination, archives):
@@ -76,6 +88,12 @@ def prepare(destination, archives):
                 local = (ROOT / "patches" / f"{dirname}-window-init.patch").read_bytes()
                 if hashlib.sha256(local).hexdigest() != WINDOW_INIT_CHECKSUM:
                     raise ValueError(f"unexpected window constructor cleanup patch checksum: {name} {VERSION}")
+                subprocess.run(["patch", "--batch", "--forward", "--fuzz=0", "-p1"],
+                               cwd=staging / dirname, input=local, check=True)
+            if name in SHELL_HOST_OBSERVATION_CHECKSUMS:
+                local = (ROOT / "patches" / f"{dirname}-shell-host-observation.patch").read_bytes()
+                if hashlib.sha256(local).hexdigest() != SHELL_HOST_OBSERVATION_CHECKSUMS[name]:
+                    raise ValueError(f"unexpected shell host observation patch checksum: {name} {VERSION}")
                 subprocess.run(["patch", "--batch", "--forward", "--fuzz=0", "-p1"],
                                cwd=staging / dirname, input=local, check=True)
             path = json.dumps(str(destination / dirname), ensure_ascii=False)

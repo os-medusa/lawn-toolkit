@@ -99,9 +99,23 @@ retains the actual native root, role and extensions in one temporary owner
 until renderer construction succeeds, and releases unfinished resources on
 failure. Successful native request/render order is unchanged; fractional-scale
 resources are released with normal teardown. It adds no role or startup path.
+The subsequent checksummed GPUI and Linux scoped-host observation patches are
+derived from local reviewed GPUI candidate tree
+`647f1de2308a2b026649bb7e1d63799f6239b4ac` on the constructor-cleanup tree.
+The client observes the one actual manager lifetime only on an existing
+inherited renderer. Named renderers are unchanged. No manager receipt or
+route label is authentication, role acceptance, input, presentation or
+startup readiness. It sends no role preparation or child requests.
+The six copied protocol XML files under `src/fast/lawn_shell_host/` are
+byte-identical to `protocols/` in os-medusa/lawn-compositor commit
+`4c625c5c03a845424af54becbb8591887ed0496e`; their original BSD-3-Clause
+notices are retained. The normalized Linux manifest enables the existing
+bitflags 2 dependency only with Wayland, for the canonical generated
+bitfield enum types (its inactive `Cargo.toml.orig` mirrors that declaration).
+This is not a new upstream GPUI commit or registry release.
 Package provenance must account for the helper, all three original presentation
-patches, both local route-observation patches and the Linux constructor-cleanup
-patch, the exact Toolkit revision,
+patches, both local route-observation patches, the Linux constructor-cleanup
+patch, both local scoped-host observation patches, the exact Toolkit revision,
 and the original archive checksums. Existing GPUI overrides must be combined in
 the same source directories, not replaced. The helper does not touch Cargo's cache or enable the scroll/pointer
 patches. Register `track_frame` in the owning role's root render; after awaiting,
