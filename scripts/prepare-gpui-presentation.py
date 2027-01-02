@@ -82,6 +82,12 @@ SCOPED_FRAME_CHECKSUMS = {
 }
 
 
+PANEL_METADATA_CHECKSUMS = {
+    "gpui-fast": "3f1742fad27cd33197d98d90a23ed8c6d4fb5e79d29353174991e1432cd2bafd",
+    "gpui-fast-linux": "66f2d270a94c7ddd21cf978459dccc27ee07c579798ce6a6490187cb407832b5",
+}
+
+
 def prepare(destination, archives):
     destination = destination.absolute()
     if destination.exists() or destination.is_symlink():
@@ -154,6 +160,12 @@ def prepare(destination, archives):
                 local = (ROOT / "patches" / f"{dirname}-scoped-frame.patch").read_bytes()
                 if hashlib.sha256(local).hexdigest() != SCOPED_FRAME_CHECKSUMS[name]:
                     raise ValueError(f"unexpected scoped frame patch checksum: {name} {VERSION}")
+                subprocess.run(["patch", "--batch", "--forward", "--fuzz=0", "-p1"],
+                               cwd=staging / dirname, input=local, check=True)
+            if name in PANEL_METADATA_CHECKSUMS:
+                local = (ROOT / "patches" / f"{dirname}-panel-metadata.patch").read_bytes()
+                if hashlib.sha256(local).hexdigest() != PANEL_METADATA_CHECKSUMS[name]:
+                    raise ValueError(f"unexpected panel metadata patch checksum: {name} {VERSION}")
                 subprocess.run(["patch", "--batch", "--forward", "--fuzz=0", "-p1"],
                                cwd=staging / dirname, input=local, check=True)
             path = json.dumps(str(destination / dirname), ensure_ascii=False)

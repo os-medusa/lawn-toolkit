@@ -1,0 +1,102 @@
+--- a/src/fast/lawn_role_data.rs
++++ b/src/fast/lawn_role_data.rs
+@@ -49,6 +49,49 @@
+ pub enum LawnDockListState {
+     /// Each row has received its own done; closed handles are excluded.
+     Observed(Vec<LawnObservedToplevel>),
++}
++
++/// Metadata for one unplaced status surface. The ID is local only to its
++/// scoped child. It is not an action target or a position in the Panel.
++#[derive(Clone, Debug, Eq, PartialEq)]
++pub struct LawnUnplacedStatus {
++    /// Host-local opaque ID.
++    pub id: u32,
++    /// Advertised width, which may be zero until the native producer is configured.
++    pub desired_width: i32,
++}
++/// An atomic replacement, never a list of visible tray icons.
++#[derive(Clone, Debug, Eq, PartialEq)]
++pub enum LawnPanelStatusState {
++    /// No complete batch arrived.
++    Pending,
++    /// Entire unplaced metadata for this child.
++    Snapshot {
++        /// Monotone only within this child.
++        revision: u32,
++        /// Actual unplaced native producers, not D-Bus tray registrations.
++        items: Vec<LawnUnplacedStatus>,
++    },
++}
++/// Display-only projection of the focused application. No menu IDs or
++/// activation/open/close methods cross the native observation boundary.
++#[derive(Clone, Debug, Eq, PartialEq)]
++pub enum LawnPanelMenuState {
++    /// No complete batch arrived.
++    Pending,
++    /// One validated replacement. Empty labels do not imply absence of a focused application.
++    Snapshot {
++        /// Revision of this native source.
++        revision: u32,
++        /// Current compositor-reported focused title, or empty.
++        title: String,
++        /// Whether the focused application reported a menu.
++        has_menu: bool,
++        /// A limited snapshot cannot supply item labels.
++        limited: bool,
++        /// Currently visible top-level labels, in producer order; display only.
++        top_labels: Vec<String>,
++    },
+ }
+ 
+ macro_rules! child {
+@@ -157,3 +200,23 @@
+     watch_lawn_dock_list,
+     Dock
+ );
++
++child!(
++    LawnPanelStatusWatch,
++    LawnPanelStatusObservation,
++    PlatformLawnPanelStatusWatch,
++    LawnPanelStatusState,
++    lawn_panel_status_observation,
++    watch_lawn_panel_status,
++    Panel
++);
++
++child!(
++    LawnPanelMenuWatch,
++    LawnPanelMenuObservation,
++    PlatformLawnPanelMenuWatch,
++    LawnPanelMenuState,
++    lawn_panel_menu_observation,
++    watch_lawn_panel_menu,
++    Panel
++);
+--- a/src/gpui.rs
++++ b/src/gpui.rs
+@@ -157,6 +157,10 @@
+ pub use platform::*;
+ 
+ pub use fast::lawn_display_instance::LawnDisplayInstanceObservation;
++pub use fast::lawn_role_data::{
++    LawnPanelStatusWatch,LawnPanelStatusObservation,LawnPanelStatusState,LawnUnplacedStatus,PlatformLawnPanelStatusWatch,
++    LawnPanelMenuWatch,LawnPanelMenuObservation,LawnPanelMenuState,PlatformLawnPanelMenuWatch
++};
+ pub use fast::lawn_role_data::{LawnPanelAppearanceWatch,LawnPanelAppearanceObservation,LawnPanelAppearanceState,LawnPanelPaint,PlatformLawnPanelAppearanceWatch,LawnDockListWatch,LawnDockListObservation,LawnDockListState,LawnObservedToplevel,PlatformLawnDockListWatch};
+ pub use fast::lawn_geometry_publisher::{LawnGeometryObservation, LawnGeometryPublication, LawnGeometryState, LawnGeometryWatch, PlatformLawnGeometryWatch};
+ pub use fast::lawn_shell_host::{LawnShellHostObservation, LawnShellHostStatus};
+--- a/src/platform.rs
++++ b/src/platform.rs
+@@ -1380,6 +1380,10 @@
+     ) -> Option<crate::fast::wayland_lifecycle::WaylandSurfaceObservation> {
+         None
+     }
++    #[doc(hidden)]
++    fn watch_lawn_panel_status(&self,_role:&crate::LawnPassiveRoleObservation)->Option<Box<dyn crate::PlatformLawnPanelStatusWatch>>{None}
++    #[doc(hidden)]
++    fn watch_lawn_panel_menu(&self,_role:&crate::LawnPassiveRoleObservation)->Option<Box<dyn crate::PlatformLawnPanelMenuWatch>>{None}
+     fn watch_lawn_panel_appearance(&self,_role:&crate::LawnPassiveRoleObservation)->Option<Box<dyn crate::PlatformLawnPanelAppearanceWatch>>{None}
+     fn watch_lawn_dock_list(&self,_role:&crate::LawnPassiveRoleObservation)->Option<Box<dyn crate::PlatformLawnDockListWatch>>{None}
+     fn lawn_passive_role_observation(&self) -> Option<crate::LawnPassiveRoleObservation> {

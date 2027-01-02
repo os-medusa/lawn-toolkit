@@ -1,0 +1,570 @@
+--- /dev/null
++++ b/src/fast/lawn_shell_host/panel_batches.rs
+@@ -0,0 +1,149 @@
++//! Bounded atomic replacements for two independent read-only child objects.
++use std::collections::{BTreeMap, BTreeSet};
++
++#[derive(Default)]
++pub(super) struct StatusBatch {
++    pub(super) revision: u32,
++    ids: BTreeSet<u32>,
++    pub(super) rows: Vec<(u32, i32)>,
++}
++impl StatusBatch {
++    pub(super) fn new(revision: u32, last: u32) -> Option<Self> {
++        (revision > last).then(|| Self {
++            revision,
++            ..Default::default()
++        })
++    }
++    pub(super) fn add(
++        &mut self,
++        id: u32,
++        width: i32,
++        geometry: [i32; 4],
++        highlighted: u32,
++    ) -> bool {
++        if id == 0
++            || width < 0
++            || geometry != [0; 4]
++            || highlighted != 0
++            || self.rows.len() >= 512
++            || !self.ids.insert(id)
++        {
++            return false;
++        }
++        self.rows.push((id, width));
++        true
++    }
++}
++pub(super) struct MenuBatch {
++    pub(super) revision: u32,
++    pub(super) title: String,
++    pub(super) has_menu: bool,
++    pub(super) limited: bool,
++    pub(super) labels: Vec<String>,
++    bytes: usize,
++    // A server DFS visits each parent before its children.
++    parents: BTreeMap<i32, (bool, usize)>,
++    next_position: BTreeMap<i32, u32>,
++}
++fn text(s: &str) -> bool {
++    s.len()<=4096 && !s.chars().any(|c|c.is_control()||matches!(c,'\u{61c}'|'\u{200e}'|'\u{200f}'|'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))
++}
++impl MenuBatch {
++    pub(super) fn new(
++        revision: u32,
++        last: u32,
++        title: String,
++        has_menu: u32,
++        limited: u32,
++    ) -> Option<Self> {
++        (revision > last && has_menu <= 1 && limited <= 1 && text(&title)).then(|| Self {
++            revision,
++            bytes: title.len(),
++            title,
++            has_menu: has_menu != 0,
++            limited: limited != 0,
++            labels: Vec::new(),
++            parents: BTreeMap::new(),
++            next_position: BTreeMap::new(),
++        })
++    }
++    #[allow(clippy::too_many_arguments)]
++    pub(super) fn item(
++        &mut self,
++        id: i32,
++        parent: i32,
++        position: u32,
++        label: String,
++        icon: &str,
++        shortcut: &str,
++        flags: u32,
++        role: u32,
++        toggle: u32,
++    ) -> bool {
++        if !self.has_menu
++            || self.limited
++            || id == 0
++            || id == parent
++            || flags & !31 != 0
++            || role > 4
++            || toggle > 2
++            || !text(&label)
++            || !text(icon)
++            || !text(shortcut)
++            || self.parents.len() >= 512
++            || self.parents.contains_key(&id)
++        {
++            return false;
++        }
++        let depth = if parent == 0 {
++            1
++        } else if let Some((true, depth)) = self.parents.get(&parent) {
++            depth + 1
++        } else {
++            return false;
++        };
++        if depth > 32 {
++            return false;
++        }
++        let pos = self.next_position.entry(parent).or_default();
++        if *pos != position {
++            return false;
++        }
++        self.bytes += label.len() + icon.len() + shortcut.len();
++        if self.bytes > 128 * 1024 {
++            return false;
++        }
++        *pos += 1;
++        self.parents
++            .insert(id, (flags & 8 != 0 && flags & 4 == 0, depth));
++        if parent == 0 && flags & 2 != 0 && flags & 4 == 0 && !label.is_empty() {
++            self.labels.push(label);
++        }
++        true
++    }
++}
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[test]
++    fn status_accepts_one_original_unplaced_row_and_rejects_fake_geometry() {
++        let mut b = StatusBatch::new(2, 1).unwrap();
++        assert!(b.add(3, 0, [0; 4], 0));
++        assert!(!b.add(3, 1, [0; 4], 0));
++        assert!(!b.add(4, 2, [0, 0, 2, 2], 0));
++        assert!(!b.add(5, 1, [0; 4], 1));
++        assert!(StatusBatch::new(2, 2).is_none());
++    }
++    #[test]
++    fn only_visible_root_labels_from_one_bounded_replacement_survive() {
++        let mut b = MenuBatch::new(4, 3, "Editor".into(), 1, 0).unwrap();
++        assert!(b.item(1, 0, 0, "_File".into(), "", "", 10, 0, 0));
++        assert!(b.item(2, 1, 0, "Open".into(), "", "", 3, 0, 0));
++        assert!(b.item(3, 0, 1, "Hidden".into(), "", "", 0, 0, 0));
++        assert_eq!(b.labels, ["_File"]);
++        assert!(!b.item(4, 99, 0, "foreign".into(), "", "", 2, 0, 0));
++        assert!(MenuBatch::new(3, 4, "old".into(), 0, 0).is_none());
++        let mut limited = MenuBatch::new(5, 4, "Editor".into(), 1, 1).unwrap();
++        assert!(!limited.item(1, 0, 0, "injected".into(), "", "", 2, 0, 0));
++    }
++}
+--- /dev/null
++++ b/src/fast/lawn_shell_host/panel_sources.rs
+@@ -0,0 +1,315 @@
++//! Scoped Panel metadata only. Never binds either ambient global, subscribes
++//! to a Cutefish bus service, opens a submenu or negotiates a status area.
++#[path = "panel_batches.rs"]
++mod batches;
++use self::batches::{MenuBatch, StatusBatch};
++use super::super::wire::{
++    global_menu::cutefish_global_menu_v1 as menu, status_host::lawn_status_host_v1 as status,
++};
++use super::{Child, Notify, Role};
++use crate::linux::WaylandClientStatePtr;
++use gpui::{
++    LawnPanelMenuState as Menu, LawnPanelStatusState as Status,
++    LawnPassiveRoleObservation as Receipt, LawnPassiveRoleStatus, LawnUnplacedStatus,
++    WaylandLifetimeOwner, WaylandSurfaceObservation,
++};
++use std::sync::{Arc, Mutex, Weak};
++use wayland_client::{Connection, Dispatch, Proxy, QueueHandle};
++
++trait Wire: Proxy {
++    fn release(self);
++}
++impl Wire for status::LawnStatusHostV1 {
++    fn release(self) {
++        self.destroy();
++    }
++}
++impl Wire for menu::CutefishGlobalMenuV1 {
++    fn release(self) {
++        self.destroy();
++    }
++}
++trait Value {
++    fn pending() -> Self;
++}
++impl Value for Status {
++    fn pending() -> Self {
++        Self::Pending
++    }
++}
++impl Value for Menu {
++    fn pending() -> Self {
++        Self::Pending
++    }
++}
++struct Source<W: Wire, V: Value, B> {
++    role: Receipt,
++    wire: Option<W>,
++    value: Arc<V>,
++    staged: Option<B>,
++    last: u32,
++    version: WaylandLifetimeOwner,
++}
++impl<W: Wire, V: Value, B> Source<W, V, B> {
++    fn new(role: Receipt) -> Self {
++        Self {
++            role,
++            wire: None,
++            value: Arc::new(V::pending()),
++            staged: None,
++            last: 0,
++            version: Default::default(),
++        }
++    }
++    fn retire(&mut self) -> Notify {
++        let n = self.version.retire();
++        self.staged = None;
++        self.value = Arc::new(V::pending());
++        if let Some(w) = self.wire.take().filter(|w| w.is_alive()) {
++            w.release();
++        }
++        n
++    }
++    fn publish(&mut self, revision: u32, value: V) -> Notify {
++        self.last = revision;
++        self.value = Arc::new(value);
++        std::mem::take(&mut self.version).retire()
++    }
++}
++struct Watch<W: Wire, V: Value, B>(Arc<Mutex<Source<W, V, B>>>);
++impl<W: Wire, V: Value, B> Drop for Watch<W, V, B> {
++    fn drop(&mut self) {
++        let n = self.0.lock().ok().and_then(|mut s| s.retire());
++        drop(n);
++    }
++}
++type StatusSource = Source<status::LawnStatusHostV1, Status, StatusBatch>;
++type MenuSource = Source<menu::CutefishGlobalMenuV1, Menu, MenuBatch>;
++#[derive(Default)]
++pub(super) struct Slots {
++    status: Option<Weak<Mutex<StatusSource>>>,
++    menu: Option<Weak<Mutex<MenuSource>>>,
++}
++impl Slots {
++    pub(super) fn retire(&mut self) -> [Notify; 2] {
++        let status = self
++            .status
++            .take()
++            .and_then(|w| w.upgrade())
++            .and_then(|s| s.lock().ok()?.retire());
++        let menu = self
++            .menu
++            .take()
++            .and_then(|w| w.upgrade())
++            .and_then(|s| s.lock().ok()?.retire());
++        [status, menu]
++    }
++}
++macro_rules! reader {
++    ($w:ty,$v:ty,$b:ty,$tr:ident,$ob:ident,$ctor:ident,$entry:ident,$slot:ident,$get:ident) => {
++        impl gpui::$tr for Watch<$w, $v, $b> {
++            fn observation(&self) -> Option<gpui::$ob> {
++                let s = self.0.lock().ok()?;
++                let child = s.wire.as_ref()?.downgrade();
++                (s.role.status() == Some(LawnPassiveRoleStatus::Accepted)).then(|| {
++                    s.version
++                        .$ctor(&s.role, s.value.clone(), move || child.upgrade().is_ok())
++                })
++            }
++        }
++        impl Role {
++            pub(crate) fn $entry(
++                &self,
++                root: &WaylandSurfaceObservation,
++                expected: &Receipt,
++                qh: &QueueHandle<WaylandClientStatePtr>,
++            ) -> Option<Box<dyn gpui::$tr>> {
++                let role = self.observe(root)?;
++                if &role != expected || role.status() != Some(LawnPassiveRoleStatus::Accepted) {
++                    return None;
++                }
++                let mut owner = self.state.lock().ok()?;
++                if owner.panel_sources.$slot.is_some() || !owner.scope_current() {
++                    return None;
++                }
++                let Child::Panel(panel) = owner.proxy.as_ref()? else {
++                    return None;
++                };
++                let source = Arc::new(Mutex::new(Source::new(role)));
++                let weak = Arc::downgrade(&source);
++                let wire = panel.$get(qh, weak.clone());
++                source.lock().ok()?.wire = Some(wire);
++                owner.panel_sources.$slot = Some(weak);
++                Some(Box::new(Watch(source)))
++            }
++        }
++    };
++}
++reader!(
++    status::LawnStatusHostV1,
++    Status,
++    StatusBatch,
++    PlatformLawnPanelStatusWatch,
++    LawnPanelStatusObservation,
++    lawn_panel_status_observation,
++    status_reader,
++    status,
++    get_status_host
++);
++reader!(
++    menu::CutefishGlobalMenuV1,
++    Menu,
++    MenuBatch,
++    PlatformLawnPanelMenuWatch,
++    LawnPanelMenuObservation,
++    lawn_panel_menu_observation,
++    menu_reader,
++    menu,
++    get_global_menu
++);
++impl Dispatch<status::LawnStatusHostV1, Weak<Mutex<StatusSource>>> for WaylandClientStatePtr {
++    fn event(
++        _: &mut Self,
++        wire: &status::LawnStatusHostV1,
++        event: status::Event,
++        weak: &Weak<Mutex<StatusSource>>,
++        _: &Connection,
++        _: &QueueHandle<Self>,
++    ) {
++        let Some(state) = weak.upgrade() else { return };
++        let Ok(mut s) = state.lock() else { return };
++        if s.wire.as_ref() != Some(wire) {
++            return;
++        }
++        let n = if s.role.status() != Some(LawnPassiveRoleStatus::Accepted) {
++            s.retire()
++        } else {
++            match event {
++                status::Event::Begin { revision } if s.staged.is_none() => {
++                    match StatusBatch::new(revision, s.last) {
++                        Some(b) => {
++                            s.staged = Some(b);
++                            None
++                        }
++                        None => s.retire(),
++                    }
++                }
++                status::Event::Item {
++                    id,
++                    desired_width,
++                    x,
++                    y,
++                    width,
++                    height,
++                    highlighted,
++                } => {
++                    if s.staged.as_mut().is_some_and(|b| {
++                        b.add(id, desired_width, [x, y, width, height], highlighted)
++                    }) {
++                        None
++                    } else {
++                        s.retire()
++                    }
++                }
++                status::Event::Done { revision } => match s
++                    .staged
++                    .take()
++                    .filter(|b| b.revision == revision)
++                {
++                    Some(b) => s.publish(
++                        revision,
++                        Status::Snapshot {
++                            revision,
++                            items: b
++                                .rows
++                                .into_iter()
++                                .map(|(id, desired_width)| LawnUnplacedStatus { id, desired_width })
++                                .collect(),
++                        },
++                    ),
++                    None => s.retire(),
++                },
++                _ => s.retire(),
++            }
++        };
++        drop(s);
++        drop(n);
++    }
++}
++impl Dispatch<menu::CutefishGlobalMenuV1, Weak<Mutex<MenuSource>>> for WaylandClientStatePtr {
++    fn event(
++        _: &mut Self,
++        wire: &menu::CutefishGlobalMenuV1,
++        event: menu::Event,
++        weak: &Weak<Mutex<MenuSource>>,
++        _: &Connection,
++        _: &QueueHandle<Self>,
++    ) {
++        let Some(state) = weak.upgrade() else { return };
++        let Ok(mut s) = state.lock() else { return };
++        if s.wire.as_ref() != Some(wire) {
++            return;
++        }
++        let n = if s.role.status() != Some(LawnPassiveRoleStatus::Accepted) {
++            s.retire()
++        } else {
++            match event {
++                menu::Event::Begin {
++                    revision,
++                    title,
++                    has_menu,
++                    limited,
++                } if s.staged.is_none() => {
++                    match MenuBatch::new(revision, s.last, title, has_menu, limited) {
++                        Some(b) => {
++                            s.staged = Some(b);
++                            None
++                        }
++                        None => s.retire(),
++                    }
++                }
++                menu::Event::Item {
++                    id,
++                    parent,
++                    position,
++                    label,
++                    icon_name,
++                    shortcut,
++                    flags,
++                    role,
++                    toggle,
++                    ..
++                } => {
++                    if s.staged.as_mut().is_some_and(|b| {
++                        b.item(
++                            id, parent, position, label, &icon_name, &shortcut, flags, role, toggle,
++                        )
++                    }) {
++                        None
++                    } else {
++                        s.retire()
++                    }
++                }
++                menu::Event::Done { revision } => {
++                    match s.staged.take().filter(|b| b.revision == revision) {
++                        Some(b) => s.publish(
++                            revision,
++                            Menu::Snapshot {
++                                revision,
++                                title: b.title,
++                                has_menu: b.has_menu,
++                                limited: b.limited,
++                                top_labels: b.labels,
++                            },
++                        ),
++                        None => s.retire(),
++                    }
++                }
++                menu::Event::ActivationRequested { .. } => None, // no gesture or operation belongs to this reader
++                _ => s.retire(),
++            }
++        };
++        drop(s);
++        drop(n);
++    }
++}
+--- a/src/fast/lawn_shell_host/passive.rs
++++ b/src/fast/lawn_shell_host/passive.rs
+@@ -22,6 +22,8 @@
+     protocol::{wl_output::WlOutput, wl_surface::WlSurface},
+ };
+ 
++#[path = "panel_sources.rs"]
++mod panel;
+ #[path = "passive_reads.rs"]
+ mod reads;
+ type Notify = Option<oneshot::Sender<()>>;
+@@ -97,6 +99,7 @@
+     output: wayland_client::Weak<WlOutput>,
+     proxy: Option<Child>,
+     reader: Option<reads::Reader>,
++    panel_sources: panel::Slots,
+ }
+ 
+ impl State {
+@@ -109,21 +112,22 @@
+             && self.output.upgrade().is_ok()
+     }
+ 
+-    fn transition(&mut self, next: LawnPassiveRoleStatus) -> (Notify, Notify) {
++    fn transition(&mut self, next: LawnPassiveRoleStatus) -> (Notify, [Notify; 3]) {
+         if next == LawnPassiveRoleStatus::Revoked || !self.scope_current() {
+             return self.retire();
+         }
+-        (self.evidence.transition(next), None)
+-    }
+-
+-    fn retire(&mut self) -> (Notify, Notify) {
++        (self.evidence.transition(next), [None, None, None])
++    }
++
++    fn retire(&mut self) -> (Notify, [Notify; 3]) {
+         self.evidence.status = LawnPassiveRoleStatus::Revoked;
+         let notify = self.evidence.revision.retire();
+         let data = self.reader.take().and_then(|r| r.retire());
++        let [status, menu] = self.panel_sources.retire();
+         if let Some(child) = self.proxy.take() {
+             child.destroy();
+         }
+-        (notify, data)
++        (notify, [data, status, menu])
+     }
+ }
+ 
+@@ -191,6 +195,7 @@
+         output: output.downgrade(),
+         proxy: None,
+         reader: None,
++        panel_sources: Default::default(),
+     }));
+     let data = EventData(Arc::downgrade(&state));
+     let child = match request.kind() {
+@@ -284,7 +289,7 @@
+     /// Called before root destruction. Drop the returned notifier after
+     /// releasing native window/client state borrows.
+     #[must_use]
+-    pub(crate) fn retire(&mut self) -> (Notify, Notify) {
++    pub(crate) fn retire(&mut self) -> (Notify, [Notify; 3]) {
+         self.state.lock().unwrap().retire()
+     }
+ }
+--- a/src/fast/lawn_shell_host/wire.rs
++++ b/src/fast/lawn_shell_host/wire.rs
+@@ -13,7 +13,7 @@
+     clippy::all
+ )]
+ 
+-mod global_menu {
++pub(super) mod global_menu {
+     use wayland_client;
+     pub mod __interfaces {
+         wayland_scanner::generate_interfaces!(
+@@ -37,7 +37,7 @@
+     );
+ }
+ 
+-mod status_host {
++pub(super) mod status_host {
+     use wayland_client;
+     use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1;
+     pub mod __interfaces {
+--- a/src/linux/wayland/window.rs
++++ b/src/linux/wayland/window.rs
+@@ -2168,6 +2168,12 @@
+         crate::fast::wayland_lifecycle::surface(self)
+     }
+ 
++    fn watch_lawn_panel_status(&self,role:&gpui::LawnPassiveRoleObservation)->Option<Box<dyn gpui::PlatformLawnPanelStatusWatch>>{
++        let root=self.wayland_surface_observation()?; let s=self.borrow(); s.fast_passive_role.as_ref()?.status_reader(&root,role,&s.globals.qh)
++    }
++    fn watch_lawn_panel_menu(&self,role:&gpui::LawnPassiveRoleObservation)->Option<Box<dyn gpui::PlatformLawnPanelMenuWatch>>{
++        let root=self.wayland_surface_observation()?; let s=self.borrow(); s.fast_passive_role.as_ref()?.menu_reader(&root,role,&s.globals.qh)
++    }
+     fn watch_lawn_panel_appearance(&self, role:&gpui::LawnPassiveRoleObservation)->Option<Box<dyn gpui::PlatformLawnPanelAppearanceWatch>>{
+         let root=self.wayland_surface_observation()?;let s=self.borrow();
+         s.fast_passive_role.as_ref()?.panel_reader(&root,role,&s.globals.qh)
