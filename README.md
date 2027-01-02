@@ -92,8 +92,16 @@ GPUI Linux, derived from reviewed candidate Git tree
 release-overlay delta, not a published GPUI commit or a new registry release.
 It adds only the route observed by the exact current GPUI connection; no
 connection selection, fallback, authentication, roles, or privileges change.
+After the existing Linux route patch the helper applies a separate checksummed
+local constructor-cleanup delta, reviewed GPUI candidate tree
+`2234331b70098022f52f41452714faaad2010b24` on the route tree above. The delta
+retains the actual native root, role and extensions in one temporary owner
+until renderer construction succeeds, and releases unfinished resources on
+failure. Successful native request/render order is unchanged; fractional-scale
+resources are released with normal teardown. It adds no role or startup path.
 Package provenance must account for the helper, all three original presentation
-patches and both local route-observation patches, the exact Toolkit revision,
+patches, both local route-observation patches and the Linux constructor-cleanup
+patch, the exact Toolkit revision,
 and the original archive checksums. Existing GPUI overrides must be combined in
 the same source directories, not replaced. The helper does not touch Cargo's cache or enable the scroll/pointer
 patches. Register `track_frame` in the owning role's root render; after awaiting,

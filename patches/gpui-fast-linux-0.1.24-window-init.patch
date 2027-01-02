@@ -1,0 +1,334 @@
+--- a/src/fast/mod.rs
++++ b/src/fast/mod.rs
+@@ -29,6 +29,8 @@
+ pub(crate) mod wayland_viewport;
+ #[cfg(feature = "wayland")]
+ pub(crate) mod wayland_wheel;
++#[cfg(feature = "wayland")]
++pub(crate) mod wayland_window_init;
+ #[cfg(feature = "x11")]
+ pub(crate) mod x11_compositor;
+ #[cfg(feature = "x11")]
+--- /dev/null
++++ b/src/fast/wayland_window_init.rs
+@@ -0,0 +1,122 @@
++//! Own native objects through fallible window construction, until the
++//! ordinary WaylandWindow owner takes them. A Rust proxy drop alone doesn't
++//! send a protocol destructor. No renderer or role selection belongs here.
++
++use crate::linux::{
++    Globals,
++    wayland::window::{WaylandSurfaceState, WaylandWindowStatePtr},
++};
++use wayland_client::{Proxy, protocol::wl_surface::WlSurface};
++use wayland_protocols::{
++    wp::{
++        fractional_scale::v1::client::wp_fractional_scale_v1::WpFractionalScaleV1,
++        viewporter::client::wp_viewport::WpViewport,
++    },
++    xdg::decoration::zv1::client::zxdg_toplevel_decoration_v1::ZxdgToplevelDecorationV1,
++};
++
++pub(crate) fn destroy_decoration(decoration: Option<&ZxdgToplevelDecorationV1>) {
++    // The decoration must precede its xdg_toplevel's destructor.
++    if let Some(decoration) = decoration {
++        decoration.destroy();
++    }
++}
++
++pub(crate) fn destroy_root(
++    surface: &WlSurface,
++    fractional_scale: &Option<WpFractionalScaleV1>,
++    viewport: &Option<WpViewport>,
++) {
++    if let Some(fractional_scale) = fractional_scale {
++        fractional_scale.destroy();
++    }
++    if let Some(viewport) = viewport {
++        viewport.destroy();
++    }
++    // All surface-specific extensions and the role are destroyed first.
++    surface.destroy();
++}
++
++/// Sole owner of the unfinished native root and its attachments. A role or
++/// GPU creation error precedes WaylandWindow::drop, so this temporary owner
++/// releases them instead. Only successful construction transfers ownership.
++pub(crate) struct Pending {
++    surface: Option<WlSurface>,
++    role: Option<WaylandSurfaceState>,
++    parent: Option<WaylandWindowStatePtr>,
++    fractional_scale: Option<WpFractionalScaleV1>,
++    viewport: Option<WpViewport>,
++}
++
++pub(crate) struct Parts {
++    pub(crate) surface: WlSurface,
++    pub(crate) role: WaylandSurfaceState,
++    pub(crate) parent: Option<WaylandWindowStatePtr>,
++    pub(crate) fractional_scale: Option<WpFractionalScaleV1>,
++    pub(crate) viewport: Option<WpViewport>,
++}
++
++impl Pending {
++    pub(crate) fn new(surface: WlSurface, parent: Option<WaylandWindowStatePtr>) -> Self {
++        Self {
++            surface: Some(surface),
++            role: None,
++            parent,
++            fractional_scale: None,
++            viewport: None,
++        }
++    }
++
++    pub(crate) fn surface(&self) -> &WlSurface {
++        self.surface.as_ref().expect("constructed native root")
++    }
++
++    pub(crate) fn role(&self) -> &WaylandSurfaceState {
++        self.role.as_ref().expect("constructed native role")
++    }
++
++    pub(crate) fn parent(&self) -> Option<WaylandWindowStatePtr> {
++        self.parent.clone()
++    }
++
++    pub(crate) fn attach_role(&mut self, role: WaylandSurfaceState, globals: &Globals) {
++        // Preserve the original request order: role, fractional scale,
++        // viewport. Retain the scale object rather than discarding its proxy.
++        self.role = Some(role);
++        self.fractional_scale = globals.fractional_scale_manager.as_ref().map(|manager| {
++            manager.get_fractional_scale(self.surface(), &globals.qh, self.surface().id())
++        });
++        self.viewport = globals
++            .viewporter
++            .as_ref()
++            .map(|manager| manager.get_viewport(self.surface(), &globals.qh, ()));
++    }
++
++    pub(crate) fn finish(mut self) -> Parts {
++        let role = self.role.take().expect("constructed native role");
++        let surface = self.surface.take().expect("constructed native root");
++        Parts {
++            surface,
++            role,
++            parent: self.parent.take(),
++            fractional_scale: self.fractional_scale.take(),
++            viewport: self.viewport.take(),
++        }
++    }
++}
++
++impl Drop for Pending {
++    fn drop(&mut self) {
++        let Some(surface) = self.surface.take() else {
++            // Successfully transferred to the normal window owner.
++            return;
++        };
++        if let Some(parent) = &self.parent {
++            parent.state.borrow_mut().children.remove(&surface.id());
++        }
++        if let Some(mut role) = self.role.take() {
++            role.destroy();
++        }
++        destroy_root(&surface, &self.fractional_scale, &self.viewport);
++    }
++}
+--- a/src/linux/wayland/window.rs
++++ b/src/linux/wayland/window.rs
+@@ -108,12 +108,13 @@
+     parent: Option<WaylandWindowStatePtr>,
+     /// Child surfaces mapped to whether they block this window's input (dialogs
+     /// block, popups don't). Children are closed before this window closes.
+-    children: FxHashMap<ObjectId, bool>,
++    pub(crate) children: FxHashMap<ObjectId, bool>,
+     pub(crate) surface: wl_surface::WlSurface,
+     app_id: Option<String>,
+     appearance: WindowAppearance,
+     kde_blur: Option<org_kde_kwin_blur::OrgKdeKwinBlur>,
+     background_effects: Option<ext_background_effect_surface_v1::ExtBackgroundEffectSurfaceV1>,
++    fast_fractional_scale: Option<wp_fractional_scale_v1::WpFractionalScaleV1>,
+     viewport: Option<wp_viewport::WpViewport>,
+     outputs: FxHashMap<ObjectId, Output>,
+     display: Option<(ObjectId, Output)>,
+@@ -151,7 +152,7 @@
+     accesskit_adapter: Option<accesskit_unix::Adapter>,
+ }
+ 
+-pub(super) enum WaylandSurfaceState {
++pub(crate) enum WaylandSurfaceState {
+     Xdg(WaylandXdgSurfaceState),
+     LayerShell(WaylandLayerSurfaceState),
+     Popup(WaylandPopupSurfaceState),
+@@ -309,14 +310,14 @@
+     }
+ }
+ 
+-pub(super) struct WaylandXdgSurfaceState {
++pub(crate) struct WaylandXdgSurfaceState {
+     xdg_surface: xdg_surface::XdgSurface,
+     toplevel: xdg_toplevel::XdgToplevel,
+     decoration: Option<zxdg_toplevel_decoration_v1::ZxdgToplevelDecorationV1>,
+     dialog: Option<XdgDialogV1>,
+ }
+ 
+-pub(super) struct WaylandLayerSurfaceState {
++pub(crate) struct WaylandLayerSurfaceState {
+     layer_surface: zwlr_layer_surface_v1::ZwlrLayerSurfaceV1,
+     anchor: Anchor,
+     /// Last `set_size` request in protocol units. A zero axis is left to the compositor.
+@@ -360,7 +361,7 @@
+     }
+ }
+ 
+-pub(super) struct WaylandPopupSurfaceState {
++pub(crate) struct WaylandPopupSurfaceState {
+     xdg_surface: xdg_surface::XdgSurface,
+     xdg_popup: xdg_popup::XdgPopup,
+     // Kept so the popup can be re-anchored via `xdg_popup.reposition` when resized.
+@@ -553,7 +554,8 @@
+         }
+     }
+ 
+-    fn destroy(&mut self) {
++    pub(crate) fn destroy(&mut self) {
++        crate::fast::wayland_window_init::destroy_decoration(self.decoration());
+         match self {
+             WaylandSurfaceState::Xdg(WaylandXdgSurfaceState {
+                 xdg_surface,
+@@ -596,21 +598,20 @@
+ }
+ 
+ impl WaylandWindowState {
+-    pub(super) fn new(
++    fn new(
+         handle: AnyWindowHandle,
+-        surface: wl_surface::WlSurface,
+-        surface_state: WaylandSurfaceState,
++        fast_pending: crate::fast::wayland_window_init::Pending,
+         appearance: WindowAppearance,
+-        viewport: Option<wp_viewport::WpViewport>,
+         client: WaylandClientStatePtr,
+         globals: Globals,
+         gpu_context: gpui_renderer_wgpu::GpuContext,
+         compositor_gpu: Option<CompositorGpuHint>,
+         options: WindowParams,
+-        parent: Option<WaylandWindowStatePtr>,
+     ) -> anyhow::Result<Self> {
++        let surface = crate::fast::wayland_window_init::Pending::surface(&fast_pending);
++        let fast_surface_state = crate::fast::wayland_window_init::Pending::role(&fast_pending);
+         let mut bounds = options.window_bounds.get_bounds();
+-        if matches!(&surface_state, WaylandSurfaceState::LayerShell(_)) {
++        if matches!(fast_surface_state, WaylandSurfaceState::LayerShell(_)) {
+             // Zero is a protocol request for layer-shell, but not a valid drawable dimension.
+             bounds.size = bounds
+                 .size
+@@ -638,7 +639,7 @@
+             WgpuRenderer::new(gpu_context, &raw_window, config, compositor_gpu)?
+         };
+ 
+-        if let WaylandSurfaceState::Xdg(ref xdg_state) = surface_state {
++        if let WaylandSurfaceState::Xdg(xdg_state) = fast_surface_state {
+             if let Some(title) = options.titlebar.and_then(|titlebar| titlebar.title) {
+                 xdg_state.toplevel.set_title(title.to_string());
+             }
+@@ -655,6 +656,13 @@
+                 .set_max_size(max_texture_size, max_texture_size);
+         }
+ 
++        let crate::fast::wayland_window_init::Parts {
++            surface,
++            role: surface_state,
++            parent,
++            fractional_scale: fast_fractional_scale,
++            viewport,
++        } = crate::fast::wayland_window_init::Pending::finish(fast_pending);
+         Ok(Self {
+             fast_root_lifetime: gpui::WaylandLifetimeOwner::default(),
+             fast_composition: crate::fast::composition::wayland::Composition::new(
+@@ -673,6 +681,7 @@
+             app_id: options.app_id,
+             kde_blur: None,
+             background_effects: None,
++            fast_fractional_scale,
+             viewport,
+             globals,
+             outputs: FxHashMap::default(),
+@@ -827,24 +836,12 @@
+             background_effects.destroy();
+         }
+ 
+-        // Decorations must be destroyed before the xdg state.
+-        // See https://wayland.app/protocols/xdg-decoration-unstable-v1#zxdg_toplevel_decoration_v1
+-        if let Some(decoration) = &state.surface_state.decoration() {
+-            decoration.destroy();
+-        }
+-
+-        // Surface state might contain xdg_toplevel/xdg_surface which can be destroyed now that
+-        // decorations are gone. layer_surface has no dependencies.
+         state.surface_state.destroy();
+-
+-        // Viewport must be destroyed before the wl_surface.
+-        // See https://wayland.app/protocols/viewporter#wp_viewport
+-        if let Some(viewport) = &state.viewport {
+-            viewport.destroy();
+-        }
+-
+-        // The wl_surface itself should always be destroyed last.
+-        state.surface.destroy();
++        crate::fast::wayland_window_init::destroy_root(
++            &state.surface,
++            &state.fast_fractional_scale,
++            &state.viewport,
++        );
+ 
+         client.drop_window(&surface_id);
+         let state_ptr = self.0.clone();
+@@ -882,38 +879,33 @@
+         target_output: Option<wl_output::WlOutput>,
+     ) -> anyhow::Result<(Self, ObjectId)> {
+         let surface = globals.compositor.create_surface(&globals.qh, ());
++        let mut fast_pending =
++            crate::fast::wayland_window_init::Pending::new(surface.clone(), parent);
+         let surface_state = WaylandSurfaceState::new(
+             &surface,
+             &globals,
+             &params,
+-            parent.clone(),
++            crate::fast::wayland_window_init::Pending::parent(&fast_pending),
+             popup_grab,
+             target_output,
+         )?;
+-
+-        if let Some(fractional_scale_manager) = globals.fractional_scale_manager.as_ref() {
+-            fractional_scale_manager.get_fractional_scale(&surface, &globals.qh, surface.id());
+-        }
+-
+-        let viewport = globals
+-            .viewporter
+-            .as_ref()
+-            .map(|viewporter| viewporter.get_viewport(&surface, &globals.qh, ()));
++        crate::fast::wayland_window_init::Pending::attach_role(
++            &mut fast_pending,
++            surface_state,
++            &globals,
++        );
+ 
+         let frame_ping = globals.frame_ping.clone();
+         let this = crate::fast::wayland_lifecycle::window(WaylandWindowStatePtr {
+             state: Rc::new(RefCell::new(WaylandWindowState::new(
+                 handle,
+-                surface.clone(),
+-                surface_state,
++                fast_pending,
+                 appearance,
+-                viewport,
+                 client,
+                 globals,
+                 gpu_context,
+                 compositor_gpu,
+                 params,
+-                parent,
+             )?)),
+             callbacks: Rc::new(RefCell::new(Callbacks::default())),
+             frame_loop: Rc::new(Cell::new(FrameLoop::Unconfigured)),

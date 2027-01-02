@@ -18,6 +18,9 @@ import urllib.request
 # not a new upstream commit or registry release. The original presentation
 # patches remain unchanged; the additional delta observes the actual route
 # of the existing connection without changing attach behavior or privileges.
+# Separate local native window-constructor cleanup delta: reviewed GPUI
+# tree 2234331b70098022f52f41452714faaad2010b24 on the above route tree.
+# This is ownership/teardown only, not a new upstream release or role path.
 # Standalone real-Wayland CI examples are not distributed in the registry overlay.
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = "0.1.24"
@@ -33,6 +36,8 @@ ROUTE_OBSERVATION_CHECKSUMS = {
     "gpui-fast": "b844f7b5130f84909e299ce76ecb2ede7459ea2400a26873e636e493c059dbfd",
     "gpui-fast-linux": "dca3b10dcc6a24c41c2a19a71e7408b99d5ce41cb2847a7df0b6f4935cf8f00d",
 }
+# Applied to the Linux crate after its existing presentation and route patches.
+WINDOW_INIT_CHECKSUM = "b6091dc0995c9c2ac6897439fb10f4c28262a378edea386302e652f0e19dd127"
 
 
 def prepare(destination, archives):
@@ -65,6 +70,12 @@ def prepare(destination, archives):
                 local = (ROOT / "patches" / f"{dirname}-route-observation.patch").read_bytes()
                 if hashlib.sha256(local).hexdigest() != ROUTE_OBSERVATION_CHECKSUMS[name]:
                     raise ValueError(f"unexpected route observation patch checksum: {name} {VERSION}")
+                subprocess.run(["patch", "--batch", "--forward", "--fuzz=0", "-p1"],
+                               cwd=staging / dirname, input=local, check=True)
+            if name == "gpui-fast-linux":
+                local = (ROOT / "patches" / f"{dirname}-window-init.patch").read_bytes()
+                if hashlib.sha256(local).hexdigest() != WINDOW_INIT_CHECKSUM:
+                    raise ValueError(f"unexpected window constructor cleanup patch checksum: {name} {VERSION}")
                 subprocess.run(["patch", "--batch", "--forward", "--fuzz=0", "-p1"],
                                cwd=staging / dirname, input=local, check=True)
             path = json.dumps(str(destination / dirname), ensure_ascii=False)
