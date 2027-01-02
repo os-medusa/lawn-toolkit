@@ -1,0 +1,32 @@
+--- a/src/fast/lawn_role_data.rs
++++ b/src/fast/lawn_role_data.rs
+@@ -213,7 +213,7 @@
+     PlatformLawnPanelAppearanceWatch,
+     LawnPanelAppearanceState,
+     lawn_panel_appearance_observation,
+-    watch_lawn_panel_appearance,
++    watch_lawn_panel_appearance_v2,
+     Panel
+ );
+ child!(
+@@ -242,6 +242,6 @@
+     PlatformLawnPanelMenuWatch,
+     LawnPanelMenuState,
+     lawn_panel_menu_observation,
+-    watch_lawn_panel_menu,
++    watch_lawn_panel_menu_v2,
+     Panel
+ );
+--- a/src/platform.rs
++++ b/src/platform.rs
+@@ -1383,8 +1383,8 @@
+     #[doc(hidden)]
+     fn watch_lawn_panel_status(&self,_role:&crate::LawnPassiveRoleObservation)->Option<Box<dyn crate::PlatformLawnPanelStatusWatch>>{None}
+     #[doc(hidden)]
+-    fn watch_lawn_panel_menu(&self,_role:&crate::LawnPassiveRoleObservation)->Option<Box<dyn crate::PlatformLawnPanelMenuWatch>>{None}
+-    fn watch_lawn_panel_appearance(&self,_role:&crate::LawnPassiveRoleObservation)->Option<Box<dyn crate::PlatformLawnPanelAppearanceWatch>>{None}
++    fn watch_lawn_panel_menu_v2(&self,_role:&crate::LawnPassiveRoleObservation)->Option<Box<dyn crate::PlatformLawnPanelMenuWatch>>{None}
++    fn watch_lawn_panel_appearance_v2(&self,_role:&crate::LawnPassiveRoleObservation)->Option<Box<dyn crate::PlatformLawnPanelAppearanceWatch>>{None}
+     fn watch_lawn_dock_list(&self,_role:&crate::LawnPassiveRoleObservation)->Option<Box<dyn crate::PlatformLawnDockListWatch>>{None}
+     fn lawn_passive_role_observation(&self) -> Option<crate::LawnPassiveRoleObservation> {
+         None

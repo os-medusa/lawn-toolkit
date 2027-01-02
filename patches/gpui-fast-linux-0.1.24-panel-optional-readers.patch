@@ -1,0 +1,698 @@
+--- a/src/fast/lawn_shell_host/cutefish-global-menu-v1.xml
++++ b/src/fast/lawn_shell_host/cutefish-global-menu-v1.xml
+@@ -1,7 +1,7 @@
+ <?xml version="1.0" encoding="UTF-8"?>
+ <protocol name="cutefish_global_menu_v1">
+   <copyright>Copyright 2026 Lawn contributors. SPDX-License-Identifier: BSD-3-Clause.</copyright>
+-  <interface name="cutefish_global_menu_v1" version="1">
++  <interface name="cutefish_global_menu_v1" version="2">
+     <description summary="trusted external Panel's focused native application menu">
+       Consumer-only companion to cutefish_main_menu_manager_v1 and existing
+       GTK/D-Bus application menu import. Available only on the compositor's
+@@ -86,5 +86,13 @@
+       <arg name="revision" type="uint"/>
+       <arg name="id" type="int"/>
+     </event>
++    <event name="unavailable" since="2">
++      <description summary="terminal scoped observation unavailable">
++        Discard any pending and previously complete snapshot. No further
++        observation events will be sent on this child. The child is inert;
++        only destroy has an effect. This is not an empty successful snapshot
++        or a request to retry. Ordinary legacy global bindings remain v1.
++      </description>
++    </event>
+   </interface>
+ </protocol>
+--- a/src/fast/lawn_shell_host/cutefish-panel-appearance-v1.xml
++++ b/src/fast/lawn_shell_host/cutefish-panel-appearance-v1.xml
+@@ -1,7 +1,7 @@
+ <?xml version="1.0" encoding="UTF-8"?>
+ <protocol name="cutefish_panel_appearance_v1">
+   <copyright>SPDX-License-Identifier: BSD-3-Clause</copyright>
+-  <interface name="cutefish_panel_appearance_v1" version="1">
++  <interface name="cutefish_panel_appearance_v1" version="2">
+     <description summary="trusted shell appearance snapshots">
+       Only the compositor-supervised Panel connection may use this interface.
+       Each group of state events followed by done is a complete replacement
+@@ -30,5 +30,13 @@
+       <arg name="revision_hi" type="uint"/>
+       <arg name="revision_lo" type="uint"/>
+     </event>
++    <event name="unavailable" since="2">
++      <description summary="terminal scoped observation unavailable">
++        Discard any pending and previously complete snapshot. No further
++        observation events will be sent on this child. The child is inert;
++        only destroy has an effect. This is not an empty successful snapshot
++        or a request to retry. Ordinary legacy global bindings remain v1.
++      </description>
++    </event>
+   </interface>
+ </protocol>
+--- a/src/fast/lawn_shell_host/lawn-shell-role-v1.xml
++++ b/src/fast/lawn_shell_host/lawn-shell-role-v1.xml
+@@ -105,4 +105,25 @@
+       <arg name="id" type="new_id" interface="lawn_toplevel_task_manager_v1"/>
+     </request>
+   </interface>
++
++  <interface name="lawn_shell_panel_observation_factory_v1" version="2">
++    <description summary="typed optional Panel observations">
++      Restricted to the same original verified unified host registration.
++      Only the current accepted Panel association on that connection may
++      receive the existing read-only appearance and global-menu observations.
++      Binding has no data or role effect. Version 1 has no constructors.
++      Version 2 constructs the existing version-2 children; an unavailable
++      observation is terminal and inert, not an empty successful snapshot.
++      No operation, input, activation or presentation authority is granted.
++    </description>
++    <request name="destroy" type="destructor"/>
++    <request name="get_appearance" since="2">
++      <arg name="role" type="object" interface="lawn_panel_role_v1"/>
++      <arg name="id" type="new_id" interface="cutefish_panel_appearance_v1"/>
++    </request>
++    <request name="get_global_menu" since="2">
++      <arg name="role" type="object" interface="lawn_panel_role_v1"/>
++      <arg name="id" type="new_id" interface="cutefish_global_menu_v1"/>
++    </request>
++  </interface>
+ </protocol>
+--- a/src/fast/lawn_shell_host/mod.rs
++++ b/src/fast/lawn_shell_host/mod.rs
+@@ -6,6 +6,7 @@
+ mod dock_factory;
+ pub(crate) mod geometry;
+ mod geometry_wire;
++mod panel_factory;
+ pub(crate) mod passive;
+ mod wire;
+ 
+@@ -34,6 +35,7 @@
+     manager: Option<(u32, LawnShellRoleManagerV1)>,
+     geometry: geometry::Slot,
+     dock_factory: Arc<Mutex<dock_factory::Slot>>,
++    panel_factory: Arc<Mutex<panel_factory::Slot>>,
+ }
+ 
+ impl Observer {
+@@ -53,6 +55,7 @@
+             manager: None,
+             geometry: Default::default(),
+             dock_factory: Default::default(),
++            panel_factory: Default::default(),
+         };
+         globals.contents().with_list(|list| {
+             for global in list.iter().filter(|g| g.interface == geometry::interface()) {
+@@ -68,6 +71,15 @@
+             {
+                 if let Ok(mut slot) = state.dock_factory.lock() {
+                     drop(slot.add(globals.registry(), qh, global.name, global.version));
++                }
++            }
++            for global in list
++                .iter()
++                .filter(|g| g.interface == panel_factory::interface())
++            {
++                if let Ok(mut slot) = state.panel_factory.lock() {
++                    // No role or child exists yet. This merely observes an offer.
++                    drop(slot.add(globals.registry(), global.name, global.version));
+                 }
+             }
+             let mut candidates = list
+@@ -137,10 +149,19 @@
+                 .ok()
+                 .and_then(|mut slot| slot.retire()),
+         );
++        notify.extend(self.retire_panel_factory());
+         if let Some((_, manager)) = self.manager.take() {
+             manager.destroy();
+         }
+         notify
++    }
++
++    fn retire_panel_factory(&self) -> Vec<oneshot::Sender<()>> {
++        self.panel_factory
++            .lock()
++            .ok()
++            .map(|mut slot| slot.retire().into_iter().flatten().collect())
++            .unwrap_or_default()
+     }
+ 
+     fn add(
+@@ -178,7 +199,7 @@
+     qh: &QueueHandle<WaylandClientStatePtr>,
+ ) -> bool {
+     let relevant_add = matches!(event, wl_registry::Event::Global { interface, .. }
+-        if interface == LawnShellRoleManagerV1::interface().name || interface == geometry::interface() || interface == dock_factory::interface());
++        if interface == LawnShellRoleManagerV1::interface().name || interface == geometry::interface() || interface == dock_factory::interface() || interface == panel_factory::interface());
+     if !relevant_add && !matches!(event, wl_registry::Event::GlobalRemove { .. }) {
+         return false;
+     }
+@@ -191,6 +212,8 @@
+     let mut state = observer.0.borrow_mut();
+     let factory_removed = matches!(event, wl_registry::Event::GlobalRemove { name }
+         if state.dock_factory.lock().is_ok_and(|slot| slot.removed(*name)));
++    let panel_removed = matches!(event, wl_registry::Event::GlobalRemove { name }
++        if state.panel_factory.lock().is_ok_and(|slot| slot.removed(*name)));
+     let notify = match event {
+         wl_registry::Event::Global {
+             name,
+@@ -222,6 +245,22 @@
+             .and_then(|mut slot| slot.retire())
+             .into_iter()
+             .collect(),
++        wl_registry::Event::Global {
++            name,
++            version,
++            interface,
++        } if interface == panel_factory::interface() => state
++            .panel_factory
++            .lock()
++            .ok()
++            .map(|mut slot| {
++                slot.add(registry, *name, *version)
++                    .into_iter()
++                    .flatten()
++                    .collect()
++            })
++            .unwrap_or_default(),
++        wl_registry::Event::GlobalRemove { .. } if panel_removed => state.retire_panel_factory(),
+         wl_registry::Event::Global { name, version, .. } => {
+             state.add(registry, qh, *name, *version)
+         }
+@@ -268,10 +307,14 @@
+                 .transition(LawnShellHostStatus::Current)
+                 .into_iter()
+                 .collect(),
+-            Event::HostInactive => state
+-                .transition(LawnShellHostStatus::Inactive)
+-                .into_iter()
+-                .collect(),
++            Event::HostInactive => {
++                let mut notify: Vec<_> = state
++                    .transition(LawnShellHostStatus::Inactive)
++                    .into_iter()
++                    .collect();
++                notify.extend(state.retire_panel_factory());
++                notify
++            }
+             Event::Retired => state.retire(),
+         };
+         // Never run observer wakeups under the native state borrow.
+--- /dev/null
++++ b/src/fast/lawn_shell_host/panel_factory.rs
+@@ -0,0 +1,200 @@
++//! One versioned optional Panel metadata factory, on the existing inherited
++//! renderer. An advertised name is not availability or authorization.
++//! Bind only when the same actual accepted Panel asks for either reader.
++//! No v1 constructor, ordinary global, fallback or automatic retry.
++use super::wire::{
++    lawn_panel_role_v1::LawnPanelRoleV1,
++    lawn_shell_panel_observation_factory_v1::{
++        self as factory, LawnShellPanelObservationFactoryV1 as NativeFactory,
++    },
++};
++use crate::linux::WaylandClientStatePtr;
++use futures::channel::oneshot;
++use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, protocol::wl_registry};
++type Notify = Option<oneshot::Sender<()>>;
++type Retire = Box<dyn FnOnce() -> Notify + Send>;
++pub(super) const VERSION: u32 = 2;
++pub(super) type Factory = NativeFactory;
++
++#[derive(Debug, PartialEq, Eq)]
++enum Offer {
++    Observe,
++    Ignore,
++    Withdraw,
++}
++fn offer(retired: bool, old: Option<u32>, name: u32, version: u32) -> Offer {
++    if retired {
++        Offer::Ignore
++    } else if version < VERSION || old.is_some_and(|old| old != name) {
++        Offer::Withdraw
++    } else if old == Some(name) {
++        Offer::Ignore
++    } else {
++        Offer::Observe
++    }
++}
++
++#[derive(Clone, Copy)]
++pub(super) enum Reader {
++    Appearance,
++    Menu,
++}
++
++#[derive(Default)]
++pub(super) struct Slot {
++    advertisement: Option<(wl_registry::WlRegistry, u32)>,
++    native: Option<NativeFactory>,
++    appearance: Option<Retire>,
++    menu: Option<Retire>,
++    retired: bool,
++}
++
++pub(super) fn interface() -> &'static str {
++    NativeFactory::interface().name
++}
++
++pub(super) fn current(factory: &wayland_client::Weak<NativeFactory>) -> bool {
++    factory
++        .upgrade()
++        .is_ok_and(|factory| factory.is_alive() && factory.version() == VERSION)
++}
++
++impl Slot {
++    pub(super) fn add(
++        &mut self,
++        registry: &wl_registry::WlRegistry,
++        name: u32,
++        version: u32,
++    ) -> [Notify; 2] {
++        match offer(
++            self.retired,
++            self.advertisement.as_ref().map(|(_, name)| *name),
++            name,
++            version,
++        ) {
++            Offer::Observe => self.advertisement = Some((registry.clone(), name)),
++            Offer::Ignore => {}
++            Offer::Withdraw => return self.retire(),
++        }
++        [None, None]
++    }
++    pub(super) fn removed(&self, name: u32) -> bool {
++        self.advertisement
++            .as_ref()
++            .is_some_and(|(_, bound)| *bound == name)
++    }
++
++    // Called only while the original Role owner checks the accepted receipt,
++    // exact native surface/output and current host scope. This second
++    // native check pins the registry/factory to that exact Panel backend.
++    pub(super) fn claim(
++        &mut self,
++        role: &LawnPanelRoleV1,
++        reader: Reader,
++        qh: &QueueHandle<WaylandClientStatePtr>,
++        retire: Retire,
++    ) -> Option<NativeFactory> {
++        if self.retired || !role.is_alive() || role.version() != 1 {
++            return None;
++        }
++        let slot = match reader {
++            Reader::Appearance => &mut self.appearance,
++            Reader::Menu => &mut self.menu,
++        };
++        // Even if the old reader was dropped, never acquire another one.
++        if slot.is_some() {
++            return None;
++        }
++        let backend = role.backend().upgrade()?;
++        let (registry, name) = self.advertisement.as_ref()?;
++        if !registry.is_alive() || registry.backend().upgrade().as_ref() != Some(&backend) {
++            return None;
++        }
++        let native = self
++            .native
++            .get_or_insert_with(|| registry.bind(*name, VERSION, qh, ()));
++        if !native.is_alive()
++            || native.version() != VERSION
++            || native.backend().upgrade().as_ref() != Some(&backend)
++        {
++            return None;
++        }
++        *slot = Some(retire);
++        Some(native.clone())
++    }
++
++    /// Clear exact retained children synchronously; caller drops the
++    /// notifiers only after releasing both factory and native client state.
++    pub(super) fn retire(&mut self) -> [Notify; 2] {
++        self.retired = true;
++        self.advertisement.take();
++        let appearance = self.appearance.take().and_then(|drop_reader| drop_reader());
++        let menu = self.menu.take().and_then(|drop_reader| drop_reader());
++        if let Some(native) = self.native.take().filter(|native| native.is_alive()) {
++            native.destroy();
++        }
++        [appearance, menu]
++    }
++}
++
++impl Dispatch<NativeFactory, ()> for WaylandClientStatePtr {
++    fn event(
++        _: &mut Self,
++        _: &NativeFactory,
++        _: factory::Event,
++        _: &(),
++        _: &Connection,
++        _: &QueueHandle<Self>,
++    ) {
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[test]
++    fn only_the_explicit_v2_offer_can_enable_a_new_reader() {
++        assert_eq!(offer(false, None, 4, 1), Offer::Withdraw);
++        assert_eq!(offer(false, None, 4, 2), Offer::Observe);
++        assert_eq!(offer(false, None, 4, 3), Offer::Observe);
++        assert_eq!(offer(false, Some(4), 4, 2), Offer::Ignore);
++        assert_eq!(offer(false, Some(4), 5, 2), Offer::Withdraw);
++        assert_eq!(offer(true, None, 5, 2), Offer::Ignore);
++    }
++    #[test]
++    fn source_withdrawal_clears_both_owners_before_releasing_wakeups() {
++        use std::sync::{
++            Arc,
++            atomic::{AtomicUsize, Ordering},
++        };
++        let count = Arc::new(AtomicUsize::new(0));
++        let (a, mut appearance) = oneshot::channel::<()>();
++        let (b, mut menu) = oneshot::channel::<()>();
++        let mut slot = Slot {
++            appearance: Some(Box::new({
++                let count = count.clone();
++                move || {
++                    count.fetch_add(1, Ordering::SeqCst);
++                    Some(a)
++                }
++            })),
++            menu: Some(Box::new({
++                let count = count.clone();
++                move || {
++                    count.fetch_add(1, Ordering::SeqCst);
++                    Some(b)
++                }
++            })),
++            ..Default::default()
++        };
++        let notify = slot.retire();
++        assert_eq!(count.load(Ordering::SeqCst), 2);
++        assert!(slot.retired && slot.appearance.is_none() && slot.menu.is_none());
++        assert_eq!(appearance.try_recv().unwrap(), None);
++        assert_eq!(menu.try_recv().unwrap(), None);
++        drop(notify);
++        assert!(appearance.try_recv().is_err());
++        assert!(menu.try_recv().is_err());
++        assert!(slot.retire().into_iter().all(|item| item.is_none()));
++    }
++}
+--- a/src/fast/lawn_shell_host/panel_sources.rs
++++ b/src/fast/lawn_shell_host/panel_sources.rs
+@@ -6,6 +6,7 @@
+ use super::super::wire::{
+     global_menu::cutefish_global_menu_v1 as menu, status_host::lawn_status_host_v1 as status,
+ };
++use super::super::{panel_factory, wire::lawn_panel_role_v1::LawnPanelRoleV1};
+ use super::{Child, Notify, Role};
+ use crate::linux::WaylandClientStatePtr;
+ use gpui::{
+@@ -45,6 +46,7 @@
+ struct Source<W: Wire, V: Value, B> {
+     role: Receipt,
+     wire: Option<W>,
++    factory: Option<wayland_client::Weak<panel_factory::Factory>>,
+     value: Arc<V>,
+     staged: Option<B>,
+     last: u32,
+@@ -55,15 +57,21 @@
+         Self {
+             role,
+             wire: None,
++            factory: None,
+             value: Arc::new(V::pending()),
+             staged: None,
+             last: 0,
+             version: Default::default(),
+         }
+     }
++    fn current(&self) -> bool {
++        self.role.status() == Some(LawnPassiveRoleStatus::Accepted)
++            && self.factory.as_ref().is_none_or(panel_factory::current)
++    }
+     fn retire(&mut self) -> Notify {
+         let n = self.version.retire();
+         self.staged = None;
++        self.factory.take();
+         self.value = Arc::new(V::pending());
+         if let Some(w) = self.wire.take().filter(|w| w.is_alive()) {
+             w.release();
+@@ -105,15 +113,54 @@
+         [status, menu]
+     }
+ }
++type FactoryProof = Option<wayland_client::Weak<panel_factory::Factory>>;
++
++fn status_child(
++    _: &Role,
++    panel: &LawnPanelRoleV1,
++    qh: &QueueHandle<WaylandClientStatePtr>,
++    weak: Weak<Mutex<StatusSource>>,
++) -> Option<(status::LawnStatusHostV1, FactoryProof)> {
++    Some((panel.get_status_host(qh, weak), None))
++}
++
++fn menu_child(
++    role: &Role,
++    panel: &LawnPanelRoleV1,
++    qh: &QueueHandle<WaylandClientStatePtr>,
++    weak: Weak<Mutex<MenuSource>>,
++) -> Option<(menu::CutefishGlobalMenuV1, FactoryProof)> {
++    let factory = role.panel_factory.upgrade()?.lock().ok()?.claim(
++        panel,
++        panel_factory::Reader::Menu,
++        qh,
++        Box::new({
++            let weak = weak.clone();
++            move || weak.upgrade()?.lock().ok()?.retire()
++        }),
++    )?;
++    let child = factory.get_global_menu(panel, qh, weak);
++    if child.version() != panel_factory::VERSION || !child.is_alive() {
++        if child.is_alive() {
++            child.destroy();
++        }
++        return None;
++    }
++    Some((child, Some(factory.downgrade())))
++}
++
+ macro_rules! reader {
+     ($w:ty,$v:ty,$b:ty,$tr:ident,$ob:ident,$ctor:ident,$entry:ident,$slot:ident,$get:ident) => {
+         impl gpui::$tr for Watch<$w, $v, $b> {
+             fn observation(&self) -> Option<gpui::$ob> {
+                 let s = self.0.lock().ok()?;
+                 let child = s.wire.as_ref()?.downgrade();
+-                (s.role.status() == Some(LawnPassiveRoleStatus::Accepted)).then(|| {
+-                    s.version
+-                        .$ctor(&s.role, s.value.clone(), move || child.upgrade().is_ok())
++                let factory = s.factory.clone();
++                s.current().then(|| {
++                    s.version.$ctor(&s.role, s.value.clone(), move || {
++                        child.upgrade().is_ok()
++                            && factory.as_ref().is_none_or(panel_factory::current)
++                    })
+                 })
+             }
+         }
+@@ -137,8 +184,12 @@
+                 };
+                 let source = Arc::new(Mutex::new(Source::new(role)));
+                 let weak = Arc::downgrade(&source);
+-                let wire = panel.$get(qh, weak.clone());
+-                source.lock().ok()?.wire = Some(wire);
++                let (wire, factory) = $get(self, panel, qh, weak.clone())?;
++                {
++                    let mut s = source.lock().ok()?;
++                    s.wire = Some(wire);
++                    s.factory = factory;
++                }
+                 owner.panel_sources.$slot = Some(weak);
+                 Some(Box::new(Watch(source)))
+             }
+@@ -154,7 +205,7 @@
+     lawn_panel_status_observation,
+     status_reader,
+     status,
+-    get_status_host
++    status_child
+ );
+ reader!(
+     menu::CutefishGlobalMenuV1,
+@@ -165,7 +216,7 @@
+     lawn_panel_menu_observation,
+     menu_reader,
+     menu,
+-    get_global_menu
++    menu_child
+ );
+ impl Dispatch<status::LawnStatusHostV1, Weak<Mutex<StatusSource>>> for WaylandClientStatePtr {
+     fn event(
+@@ -181,7 +232,7 @@
+         if s.wire.as_ref() != Some(wire) {
+             return;
+         }
+-        let n = if s.role.status() != Some(LawnPassiveRoleStatus::Accepted) {
++        let n = if !s.current() {
+             s.retire()
+         } else {
+             match event {
+@@ -250,10 +301,12 @@
+         if s.wire.as_ref() != Some(wire) {
+             return;
+         }
+-        let n = if s.role.status() != Some(LawnPassiveRoleStatus::Accepted) {
++        let n = if !s.current() {
+             s.retire()
+         } else {
+             match event {
++                // Explicit terminal unavailable is distinct from a zero-row done.
++                menu::Event::Unavailable => s.retire(),
+                 menu::Event::Begin {
+                     revision,
+                     title,
+--- a/src/fast/lawn_shell_host/passive.rs
++++ b/src/fast/lawn_shell_host/passive.rs
+@@ -135,6 +135,7 @@
+ // a weak reference so a queued event cannot keep that window's role alive.
+ pub(crate) struct Role {
+     dock_factory: Weak<Mutex<super::dock_factory::Slot>>,
++    panel_factory: Weak<Mutex<super::panel_factory::Slot>>,
+     state: Arc<Mutex<State>>,
+     surface: Option<WaylandSurfaceObservation>,
+ }
+@@ -212,6 +213,7 @@
+     state.lock().unwrap().proxy = Some(child);
+     Ok(Role {
+         dock_factory: Arc::downgrade(&observer.0.borrow().dock_factory),
++        panel_factory: Arc::downgrade(&observer.0.borrow().panel_factory),
+         state,
+         surface: None,
+     })
+--- a/src/fast/lawn_shell_host/passive_reads.rs
++++ b/src/fast/lawn_shell_host/passive_reads.rs
+@@ -4,6 +4,7 @@
+ mod facts;
+ #[path = "dock_tasks.rs"]
+ mod tasks;
++use super::super::panel_factory;
+ use super::super::wire::panel_appearance::cutefish_panel_appearance_v1 as paint;
+ use super::{Child, Notify, Role};
+ use crate::linux::WaylandClientStatePtr;
+@@ -42,16 +43,21 @@
+ pub(super) struct Panel {
+     role: RoleReceipt,
+     child: Option<paint::CutefishPanelAppearanceV1>,
++    factory: Option<wayland_client::Weak<panel_factory::Factory>>,
+     revision: WaylandLifetimeOwner,
+     value: Arc<LawnPanelAppearanceState>,
+     staged: Option<LawnPanelPaint>,
+     versions: Revisions,
+ }
+ impl Panel {
++    fn current(&self) -> bool {
++        accepted(&self.role) && self.factory.as_ref().is_some_and(panel_factory::current)
++    }
+     fn retire(&mut self) -> Notify {
+         let notify = self.revision.retire();
+         self.staged = None;
+         self.value = Arc::new(LawnPanelAppearanceState::Pending);
++        self.factory.take();
+         if let Some(c) = self.child.take().filter(|c| c.is_alive()) {
+             c.destroy();
+         }
+@@ -79,10 +85,11 @@
+     fn observation(&self) -> Option<LawnPanelAppearanceObservation> {
+         let s = self.0.lock().ok()?;
+         let c = s.child.as_ref()?.downgrade();
+-        accepted(&s.role).then(|| {
++        let factory = s.factory.clone()?;
++        s.current().then(|| {
+             s.revision
+                 .lawn_panel_appearance_observation(&s.role, s.value.clone(), move || {
+-                    c.upgrade().is_ok()
++                    c.upgrade().is_ok() && panel_factory::current(&factory)
+                 })
+         })
+     }
+@@ -108,14 +115,34 @@
+         let state = Arc::new(Mutex::new(Panel {
+             role,
+             child: None,
++            factory: None,
+             revision: Default::default(),
+             value: Arc::new(LawnPanelAppearanceState::Pending),
+             staged: None,
+             versions: Revisions::default(),
+         }));
+         let weak = Arc::downgrade(&state);
+-        let child = native.get_appearance(qh, weak.clone());
+-        state.lock().ok()?.child = Some(child);
++        let factory = self.panel_factory.upgrade()?.lock().ok()?.claim(
++            native,
++            panel_factory::Reader::Appearance,
++            qh,
++            Box::new({
++                let weak = weak.clone();
++                move || weak.upgrade()?.lock().ok()?.retire()
++            }),
++        )?;
++        let child = factory.get_appearance(native, qh, weak.clone());
++        if child.version() != panel_factory::VERSION || !child.is_alive() {
++            if child.is_alive() {
++                child.destroy();
++            }
++            return None;
++        }
++        {
++            let mut s = state.lock().ok()?;
++            s.factory = Some(factory.downgrade());
++            s.child = Some(child);
++        }
+         parent.reader = Some(Reader::Panel(weak));
+         Some(Box::new(PanelWatch(state)))
+     }
+@@ -134,10 +161,12 @@
+         if s.child.as_ref() != Some(proxy) {
+             return;
+         }
+-        let n = if !accepted(&s.role) {
++        let n = if !s.current() {
+             s.retire()
+         } else {
+             match event {
++                // Source absence is terminal, not an empty successful replacement.
++                paint::Event::Unavailable => s.retire(),
+                 paint::Event::State {
+                     output,
+                     flags: WEnum::Value(flags),
+--- a/src/fast/lawn_shell_host/wire.rs
++++ b/src/fast/lawn_shell_host/wire.rs
+@@ -123,6 +123,7 @@
+ }
+ use self::__interfaces::{
+     LAWN_DOCK_ROLE_V1_INTERFACE, LAWN_PANEL_ROLE_V1_INTERFACE,
+-    LAWN_SHELL_DOCK_TASK_FACTORY_V1_INTERFACE, LAWN_SHELL_ROLE_MANAGER_V1_INTERFACE,
++    LAWN_SHELL_DOCK_TASK_FACTORY_V1_INTERFACE, LAWN_SHELL_PANEL_OBSERVATION_FACTORY_V1_INTERFACE,
++    LAWN_SHELL_ROLE_MANAGER_V1_INTERFACE,
+ };
+ wayland_scanner::generate_client_code!("src/fast/lawn_shell_host/lawn-shell-role-v1.xml");
+--- a/src/linux/wayland/window.rs
++++ b/src/linux/wayland/window.rs
+@@ -2171,10 +2171,10 @@
+     fn watch_lawn_panel_status(&self,role:&gpui::LawnPassiveRoleObservation)->Option<Box<dyn gpui::PlatformLawnPanelStatusWatch>>{
+         let root=self.wayland_surface_observation()?; let s=self.borrow(); s.fast_passive_role.as_ref()?.status_reader(&root,role,&s.globals.qh)
+     }
+-    fn watch_lawn_panel_menu(&self,role:&gpui::LawnPassiveRoleObservation)->Option<Box<dyn gpui::PlatformLawnPanelMenuWatch>>{
++    fn watch_lawn_panel_menu_v2(&self,role:&gpui::LawnPassiveRoleObservation)->Option<Box<dyn gpui::PlatformLawnPanelMenuWatch>>{
+         let root=self.wayland_surface_observation()?; let s=self.borrow(); s.fast_passive_role.as_ref()?.menu_reader(&root,role,&s.globals.qh)
+     }
+-    fn watch_lawn_panel_appearance(&self, role:&gpui::LawnPassiveRoleObservation)->Option<Box<dyn gpui::PlatformLawnPanelAppearanceWatch>>{
++    fn watch_lawn_panel_appearance_v2(&self, role:&gpui::LawnPassiveRoleObservation)->Option<Box<dyn gpui::PlatformLawnPanelAppearanceWatch>>{
+         let root=self.wayland_surface_observation()?;let s=self.borrow();
+         s.fast_passive_role.as_ref()?.panel_reader(&root,role,&s.globals.qh)
+     }

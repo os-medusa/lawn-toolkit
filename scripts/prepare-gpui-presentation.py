@@ -94,6 +94,12 @@ DOCK_TASK_METADATA_CHECKSUMS = {
 }
 
 
+PANEL_OPTIONAL_READERS_CHECKSUMS = {
+    "gpui-fast": "736e589921a6a77a0c349d80a64397b90be018e4fb7bb5e7bdfdb582bf26351b",
+    "gpui-fast-linux": "50b2543481790e73490066fc94f4ee2e5196c33563752f5c22afab913b4e1ba2",
+}
+
+
 def prepare(destination, archives):
     destination = destination.absolute()
     if destination.exists() or destination.is_symlink():
@@ -169,7 +175,8 @@ def prepare(destination, archives):
                 subprocess.run(["patch", "--batch", "--forward", "--fuzz=0", "-p1"],
                                cwd=staging / dirname, input=local, check=True)
             for metadata, expected in (("panel-metadata", PANEL_METADATA_CHECKSUMS),
-                                       ("dock-task-metadata", DOCK_TASK_METADATA_CHECKSUMS)):
+                                       ("dock-task-metadata", DOCK_TASK_METADATA_CHECKSUMS),
+                                       ("panel-optional-readers", PANEL_OPTIONAL_READERS_CHECKSUMS)):
                 if name in expected:
                     local = (ROOT / "patches" / f"{dirname}-{metadata}.patch").read_bytes()
                     if hashlib.sha256(local).hexdigest() != expected[name]:
