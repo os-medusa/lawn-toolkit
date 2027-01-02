@@ -96,7 +96,7 @@ DOCK_TASK_METADATA_CHECKSUMS = {
 
 PANEL_OPTIONAL_READERS_CHECKSUMS = {
     "gpui-fast": "736e589921a6a77a0c349d80a64397b90be018e4fb7bb5e7bdfdb582bf26351b",
-    "gpui-fast-linux": "50b2543481790e73490066fc94f4ee2e5196c33563752f5c22afab913b4e1ba2",
+    "gpui-fast-linux": "c578de06e12f76291e2ed5132ead90f641a068ccc5ab5eba76bd624c913af1fb",
 }
 
 

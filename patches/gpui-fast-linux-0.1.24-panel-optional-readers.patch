@@ -557,22 +557,234 @@
                      title,
 --- a/src/fast/lawn_shell_host/passive.rs
 +++ b/src/fast/lawn_shell_host/passive.rs
-@@ -135,6 +135,7 @@
+@@ -92,17 +92,18 @@
+     }
+ }
+ 
+-struct State {
++// The native root owns its physical binding and observation lifetime.
++// The existing typed wire remains the source of its acceptance/revocation;
++// independently scoped readers do not own that root or its placement.
++struct NativeRoot {
+     evidence: Evidence,
+     request: LawnScopedRoleRequest,
+     root: wayland_client::Weak<WlSurface>,
+     output: wayland_client::Weak<WlOutput>,
+-    proxy: Option<Child>,
+-    reader: Option<reads::Reader>,
+-    panel_sources: panel::Slots,
+-}
+-
+-impl State {
++    surface: Option<WaylandSurfaceObservation>,
++}
++
++impl NativeRoot {
+     fn scope_current(&self) -> bool {
+         self.request.host().status() == Some(LawnShellHostStatus::Current)
+             && self.request.output().is_live()
+@@ -112,16 +113,89 @@
+             && self.output.upgrade().is_ok()
+     }
+ 
++    fn bind_surface(
++        &mut self,
++        root: &WlSurface,
++        surface: WaylandSurfaceObservation,
++    ) -> Result<()> {
++        ensure!(
++            self.surface.is_none()
++                && self.root.upgrade().is_ok_and(|prepared| {
++                    prepared == *root && prepared.backend().upgrade() == root.backend().upgrade()
++                })
++                && root.is_alive()
++                && surface.is_current()
++                && surface.connection() == self.request.host().connection(),
++            "Mismatched Lawn passive root lifetime"
++        );
++        self.surface = Some(surface);
++        Ok(())
++    }
++
++    fn observation(
++        &self,
++        surface: &WaylandSurfaceObservation,
++        proxy_health: Option<impl Fn() -> bool + Send + Sync + 'static>,
++    ) -> Option<LawnPassiveRoleObservation> {
++        if self.surface.as_ref() != Some(surface) || !surface.is_current() || !self.scope_current()
++        {
++            return None;
++        }
++        if self.evidence.status != LawnPassiveRoleStatus::Revoked
++            && !proxy_health.as_ref().is_some_and(|health| health())
++        {
++            return None;
++        }
++        let root = self.root.clone();
++        let output = self.output.clone();
++        Some(self.evidence.revision.lawn_passive_role(
++            &self.request,
++            surface,
++            self.evidence.status,
++            move || {
++                root.upgrade().is_ok()
++                    && output.upgrade().is_ok()
++                    && proxy_health.as_ref().is_none_or(|health| health())
++            },
++        ))
++    }
++
++    fn frame_matches(
++        &self,
++        root: &wayland_backend::client::ObjectId,
++        output: Option<&wayland_backend::client::ObjectId>,
++    ) -> bool {
++        self.root.upgrade().is_ok_and(|surface| surface.id() == *root)
++            && output.is_none_or(|id| self.output.upgrade().is_ok_and(|o| o.id() == *id))
++    }
++
++    fn retire(&mut self) -> Notify {
++        self.evidence.status = LawnPassiveRoleStatus::Revoked;
++        self.evidence.revision.retire()
++    }
++}
++
++struct State {
++    native: NativeRoot,
++    proxy: Option<Child>,
++    reader: Option<reads::Reader>,
++    panel_sources: panel::Slots,
++}
++
++impl State {
++    fn scope_current(&self) -> bool {
++        self.native.scope_current()
++    }
++
+     fn transition(&mut self, next: LawnPassiveRoleStatus) -> (Notify, [Notify; 3]) {
+         if next == LawnPassiveRoleStatus::Revoked || !self.scope_current() {
+             return self.retire();
+         }
+-        (self.evidence.transition(next), [None, None, None])
++        (self.native.evidence.transition(next), [None, None, None])
+     }
+ 
+     fn retire(&mut self) -> (Notify, [Notify; 3]) {
+-        self.evidence.status = LawnPassiveRoleStatus::Revoked;
+-        let notify = self.evidence.revision.retire();
++        let notify = self.native.retire();
+         let data = self.reader.take().and_then(|r| r.retire());
+         let [status, menu] = self.panel_sources.retire();
+         if let Some(child) = self.proxy.take() {
+@@ -135,8 +209,8 @@
  // a weak reference so a queued event cannot keep that window's role alive.
  pub(crate) struct Role {
      dock_factory: Weak<Mutex<super::dock_factory::Slot>>,
 +    panel_factory: Weak<Mutex<super::panel_factory::Slot>>,
      state: Arc<Mutex<State>>,
-     surface: Option<WaylandSurfaceObservation>,
+-    surface: Option<WaylandSurfaceObservation>,
  }
-@@ -212,6 +213,7 @@
+ 
+ #[derive(Clone)]
+@@ -190,10 +264,13 @@
+         "Lawn passive association must use this renderer's native root and output"
+     );
+     let state = Arc::new(Mutex::new(State {
+-        evidence: Default::default(),
+-        request: request.clone(),
+-        root: root.downgrade(),
+-        output: output.downgrade(),
++        native: NativeRoot {
++            evidence: Default::default(),
++            request: request.clone(),
++            root: root.downgrade(),
++            output: output.downgrade(),
++            surface: None,
++        },
+         proxy: None,
+         reader: None,
+         panel_sources: Default::default(),
+@@ -212,8 +289,8 @@
      state.lock().unwrap().proxy = Some(child);
      Ok(Role {
          dock_factory: Arc::downgrade(&observer.0.borrow().dock_factory),
 +        panel_factory: Arc::downgrade(&observer.0.borrow().panel_factory),
          state,
-         surface: None,
+-        surface: None,
      })
+ }
+ 
+@@ -225,19 +302,7 @@
+         root: &WlSurface,
+         surface: WaylandSurfaceObservation,
+     ) -> Result<()> {
+-        let state = self.state.lock().unwrap();
+-        ensure!(
+-            self.surface.is_none()
+-                && state.root.upgrade().is_ok_and(|prepared| {
+-                    prepared == *root && prepared.backend().upgrade() == root.backend().upgrade()
+-                })
+-                && root.is_alive()
+-                && surface.is_current()
+-                && surface.connection() == state.request.host().connection(),
+-            "Mismatched Lawn passive root lifetime"
+-        );
+-        self.surface = Some(surface);
+-        Ok(())
++        self.state.lock().unwrap().native.bind_surface(root, surface)
+     }
+ 
+     pub(crate) fn observe(
+@@ -245,28 +310,9 @@
+         surface: &WaylandSurfaceObservation,
+     ) -> Option<LawnPassiveRoleObservation> {
+         let state = self.state.lock().unwrap();
+-        if self.surface.as_ref() != Some(surface) || !surface.is_current() || !state.scope_current()
+-        {
+-            return None;
+-        }
+-        let proxy_health = state.proxy.as_ref().map(Child::health);
+-        if state.evidence.status != LawnPassiveRoleStatus::Revoked
+-            && !proxy_health.as_ref().is_some_and(|health| health())
+-        {
+-            return None;
+-        }
+-        let root = state.root.clone();
+-        let output = state.output.clone();
+-        Some(state.evidence.revision.lawn_passive_role(
+-            &state.request,
+-            surface,
+-            state.evidence.status,
+-            move || {
+-                root.upgrade().is_ok()
+-                    && output.upgrade().is_ok()
+-                    && proxy_health.as_ref().is_none_or(|health| health())
+-            },
+-        ))
++        state
++            .native
++            .observation(surface, state.proxy.as_ref().map(Child::health))
+     }
+ 
+     pub(crate) fn frame_matches(
+@@ -276,7 +322,6 @@
+         output: Option<&wayland_backend::client::ObjectId>,
+     ) -> bool {
+         if role.status() != Some(LawnPassiveRoleStatus::Accepted)
+-            || self.surface.as_ref() != Some(role.surface())
+             || self.observe(role.surface()).as_ref() != Some(role)
+         {
+             return false;
+@@ -284,8 +329,7 @@
+         let Ok(s) = self.state.lock() else {
+             return false;
+         };
+-        s.root.upgrade().is_ok_and(|surface| surface.id() == *root)
+-            && output.is_none_or(|id| s.output.upgrade().is_ok_and(|o| o.id() == *id))
++        s.native.frame_matches(root, output)
+     }
+ 
+     /// Called before root destruction. Drop the returned notifier after
 --- a/src/fast/lawn_shell_host/passive_reads.rs
 +++ b/src/fast/lawn_shell_host/passive_reads.rs
 @@ -4,6 +4,7 @@
